@@ -1,0 +1,174 @@
+{
+  "checked_at": "2026-11-19T12:37:31.101360+08:00",
+  "commands": [
+    {
+      "args": [
+        "run",
+        "--rm",
+        "--name",
+        "deploypulse-p0-13305ef462-smoke",
+        "--network",
+        "none",
+        "--memory",
+        "32m",
+        "--memory-swap",
+        "32m",
+        "--pids-limit",
+        "32",
+        "--cpus",
+        "0.5",
+        "--cap-drop",
+        "ALL",
+        "--read-only",
+        "busybox:1.37.0",
+        "sh",
+        "-c",
+        "echo DEPLOYPULSE_P0_OK; cat /sys/fs/cgroup/memory.max; cat /sys/fs/cgroup/memory.swap.max"
+      ],
+      "exit_code": 0,
+      "stdout": "DEPLOYPULSE_P0_OK\n33554432\n0\n",
+      "stderr": ""
+    },
+    {
+      "args": [
+        "create",
+        "--name",
+        "deploypulse-p0-13305ef462-oom",
+        "--label",
+        "deploypulse.purpose=p0-preflight",
+        "--network",
+        "none",
+        "--memory",
+        "32m",
+        "--memory-swap",
+        "32m",
+        "--pids-limit",
+        "32",
+        "--cpus",
+        "0.5",
+        "--cap-drop",
+        "ALL",
+        "--read-only",
+        "busybox:1.37.0",
+        "sh",
+        "-c",
+        "sleep 3; exec awk 'BEGIN { s=sprintf(\"%65536s\", \"\"); for(i=0;i<4096;i++) a[i]=s i; print \"unexpected survival\"; exit 1 }'"
+      ],
+      "exit_code": 0,
+      "stdout": "cc53b2b5532e19a0425399138be41750eb4ea151e967101430e216ac308bc208\n",
+      "stderr": ""
+    },
+    {
+      "args": [
+        "start",
+        "cc53b2b5532e19a0425399138be41750eb4ea151e967101430e216ac308bc208"
+      ],
+      "exit_code": 0,
+      "stdout": "cc53b2b5532e19a0425399138be41750eb4ea151e967101430e216ac308bc208\n",
+      "stderr": ""
+    },
+    {
+      "args": [
+        "inspect",
+        "cc53b2b5532e19a0425399138be41750eb4ea151e967101430e216ac308bc208"
+      ],
+      "exit_code": 0,
+      "stdout": "[\n    {\n        \"Id\": \"cc53b2b5532e19a0425399138be41750eb4ea151e967101430e216ac308bc208\",\n        \"Created\": \"2026-11-19T04:37:31.551610324Z\",\n        \"Path\": \"sh\",\n        \"Args\": [\n            \"-c\",\n            \"sleep 3; exec awk 'BEGIN { s=sprintf(\\\"%65536s\\\", \\\"\\\"); for(i=0;i<4096;i++) a[i]=s i; print \\\"unexpected survival\\\"; exit 1 }'\"\n        ],\n        \"State\": {\n            \"Status\": \"running\",\n            \"Running\": true,\n            \"Paused\": false,\n            \"Restarting\": false,\n            \"OOMKilled\": false,\n            \"Dead\": false,\n            \"Pid\": 147892,\n            \"ExitCode\": 0,\n            \"Error\": \"\",\n            \"StartedAt\": \"2026-11-19T04:37:31.661658924Z\",\n            \"FinishedAt\": \"0001-01-01T00:00:00Z\"\n        },\n        \"Image\": \"sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec\",\n        \"ResolvConfPath\": \"/var/lib/docker/containers/cc53b2b5532e19a0425399138be41750eb4ea151e967101430e216ac308bc208/resolv.conf\",\n        \"HostnamePath\": \"/var/lib/docker/containers/cc53b2b5532e19a0425399138be41750eb4ea151e967101430e216ac308bc208/hostname\",\n        \"HostsPath\": \"/var/lib/docker/containers/cc53b2b5532e19a0425399138be41750eb4ea151e967101430e216ac308bc208/hosts\",\n        \"LogPath\": \"/var/lib/docker/containers/cc53b2b5532e19a0425399138be41750eb4ea151e967101430e216ac308bc208/cc53b2b5532e19a0425399138be41750eb4ea151e967101430e216ac308bc208-json.log\",\n        \"Name\": \"/deploypulse-p0-13305ef462-oom\",\n        \"RestartCount\": 0,\n        \"Driver\": \"overlayfs\",\n        \"Platform\": \"linux\",\n        \"MountLabel\": \"\",\n        \"ProcessLabel\": \"\",\n        \"AppArmorProfile\": \"\",\n        \"ExecIDs\": null,\n        \"HostConfig\": {\n            \"Binds\": null,\n            \"ContainerIDFile\": \"\",\n            \"LogConfig\": {\n                \"Type\": \"json-file\",\n                \"Config\": {}\n            },\n            \"NetworkMode\": \"none\",\n            \"PortBindings\": {},\n            \"RestartPolicy\": {\n                \"Name\": \"no\",\n                \"MaximumRetryCount\": 0\n            },\n            \"AutoRemove\": false,\n            \"VolumeDriver\": \"\",\n            \"VolumesFrom\": null,\n            \"ConsoleSize\": [\n                0,\n                0\n            ],\n            \"CapAdd\": null,\n            \"CapDrop\": [\n                \"ALL\"\n            ],\n            \"CgroupnsMode\": \"private\",\n            \"Dns\": null,\n            \"DnsOptions\": [],\n            \"DnsSearch\": [],\n            \"ExtraHosts\": null,\n            \"GroupAdd\": null,\n            \"IpcMode\": \"private\",\n            \"Cgroup\": \"\",\n            \"Links\": null,\n            \"OomScoreAdj\": 0,\n            \"PidMode\": \"\",\n            \"Privileged\": false,\n            \"PublishAllPorts\": false,\n            \"ReadonlyRootfs\": true,\n            \"SecurityOpt\": null,\n            \"UTSMode\": \"\",\n            \"UsernsMode\": \"\",\n            \"ShmSize\": 67108864,\n            \"Runtime\": \"runc\",\n            \"Isolation\": \"\",\n            \"CpuShares\": 0,\n            \"Memory\": 33554432,\n            \"NanoCpus\": 500000000,\n            \"CgroupParent\": \"\",\n            \"BlkioWeight\": 0,\n            \"BlkioWeightDevice\": [],\n            \"BlkioDeviceReadBps\": [],\n            \"BlkioDeviceWriteBps\": [],\n            \"BlkioDeviceReadIOps\": [],\n            \"BlkioDeviceWriteIOps\": [],\n            \"CpuPeriod\": 0,\n            \"CpuQuota\": 0,\n            \"CpuRealtimePeriod\": 0,\n            \"CpuRealtimeRuntime\": 0,\n            \"CpusetCpus\": \"\",\n            \"CpusetMems\": \"\",\n            \"Devices\": [],\n            \"DeviceCgroupRules\": null,\n            \"DeviceRequests\": null,\n            \"MemoryReservation\": 0,\n            \"MemorySwap\": 33554432,\n            \"MemorySwappiness\": null,\n            \"OomKillDisable\": null,\n            \"PidsLimit\": 32,\n            \"Ulimits\": null,\n            \"CpuCount\": 0,\n            \"CpuPercent\": 0,\n            \"IOMaximumIOps\": 0,\n            \"IOMaximumBandwidth\": 0,\n            \"MaskedPaths\": [\n                \"/proc/acpi\",\n                \"/proc/asound\",\n                \"/proc/interrupts\",\n                \"/proc/kcore\",\n                \"/proc/keys\",\n                \"/proc/latency_stats\",\n                \"/proc/sched_debug\",\n                \"/proc/scsi\",\n                \"/proc/timer_list\",\n                \"/proc/timer_stats\",\n                \"/sys/devices/virtual/powercap\",\n                \"/sys/firmware\",\n                \"/sys/devices/system/cpu/cpu0/thermal_throttle\",\n                \"/sys/devices/system/cpu/cpu1/thermal_throttle\",\n                \"/sys/devices/system/cpu/cpu2/thermal_throttle\",\n                \"/sys/devices/system/cpu/cpu3/thermal_throttle\",\n                \"/sys/devices/system/cpu/cpu4/thermal_throttle\",\n                \"/sys/devices/system/cpu/cpu5/thermal_throttle\",\n                \"/sys/devices/system/cpu/cpu6/thermal_throttle\",\n                \"/sys/devices/system/cpu/cpu7/thermal_throttle\",\n                \"/sys/devices/system/cpu/cpu8/thermal_throttle\",\n                \"/sys/devices/system/cpu/cpu9/thermal_throttle\",\n                \"/sys/devices/system/cpu/cpu10/thermal_throttle\",\n                \"/sys/devices/system/cpu/cpu11/thermal_throttle\",\n                \"/sys/devices/system/cpu/cpu12/thermal_throttle\",\n                \"/sys/devices/system/cpu/cpu13/thermal_throttle\",\n                \"/sys/devices/system/cpu/cpu14/thermal_throttle\",\n                \"/sys/devices/system/cpu/cpu15/thermal_throttle\"\n            ],\n            \"ReadonlyPaths\": [\n                \"/proc/bus\",\n                \"/proc/fs\",\n                \"/proc/irq\",\n                \"/proc/sys\",\n                \"/proc/sysrq-trigger\"\n            ]\n        },\n        \"Storage\": {\n            \"RootFS\": {\n                \"Snapshot\": {\n                    \"Name\": \"overlayfs\"\n                }\n            }\n        },\n        \"Mounts\": [],\n        \"Config\": {\n            \"Hostname\": \"cc53b2b5532e\",\n            \"Domainname\": \"\",\n            \"User\": \"\",\n            \"AttachStdin\": false,\n            \"AttachStdout\": true,\n            \"AttachStderr\": true,\n            \"Tty\": false,\n            \"OpenStdin\": false,\n            \"StdinOnce\": false,\n            \"Env\": [\n                \"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\"\n            ],\n            \"Cmd\": [\n                \"sh\",\n                \"-c\",\n                \"sleep 3; exec awk 'BEGIN { s=sprintf(\\\"%65536s\\\", \\\"\\\"); for(i=0;i<4096;i++) a[i]=s i; print \\\"unexpected survival\\\"; exit 1 }'\"\n            ],\n            \"Image\": \"busybox:1.37.0\",\n            \"Volumes\": null,\n            \"WorkingDir\": \"\",\n            \"Entrypoint\": null,\n            \"Labels\": {\n                \"deploypulse.purpose\": \"p0-preflight\"\n            }\n        },\n        \"NetworkSettings\": {\n            \"SandboxID\": \"8cccb5dc8f6e4bbac980dcd64d011d81b3af897a41ad9d8d4eeb952ca55733f9\",\n            \"SandboxKey\": \"/var/run/docker/netns/8cccb5dc8f6e\",\n            \"Ports\": {},\n            \"Networks\": {\n                \"none\": {\n                    \"IPAMConfig\": null,\n                    \"Links\": null,\n                    \"Aliases\": null,\n                    \"DriverOpts\": null,\n                    \"GwPriority\": 0,\n                    \"NetworkID\": \"5f9bd56b26ed69d8c127244078c3db8119d59f0dc28e39218ecf772c12bc3c9b\",\n                    \"EndpointID\": \"5879dab70836d0b15261b0ba8eb0f3a18401e7f7e49a02b23d930b4ddb0d35a0\",\n                    \"Gateway\": \"\",\n                    \"IPAddress\": \"\",\n                    \"MacAddress\": \"\",\n                    \"IPPrefixLen\": 0,\n                    \"IPv6Gateway\": \"\",\n                    \"GlobalIPv6Address\": \"\",\n                    \"GlobalIPv6PrefixLen\": 0,\n                    \"DNSNames\": null\n                }\n            }\n        },\n        \"ImageManifestDescriptor\": {\n            \"mediaType\": \"application/vnd.oci.image.manifest.v1+json\",\n            \"digest\": \"sha256:66a6306db78bf2dbf3487f293aa8d6990d8e506fdffab9cc43fe422becf886e4\",\n            \"size\": 610,\n            \"annotations\": {\n                \"com.docker.official-images.bashbrew.arch\": \"amd64\",\n                \"org.opencontainers.image.base.name\": \"scratch\",\n                \"org.opencontainers.image.created\": \"2026-09-08T23:04:09Z\",\n                \"org.opencontainers.image.revision\": \"066dbf90090ab2dbb905310fac2fa10ea39a7ba6\",\n                \"org.opencontainers.image.source\": \"https://github.com/docker-library/busybox.git\",\n                \"org.opencontainers.image.url\": \"https://hub.docker.com/_/busybox\",\n                \"org.opencontainers.image.version\": \"1.37.0-glibc\"\n            },\n            \"platform\": {\n                \"architecture\": \"amd64\",\n                \"os\": \"linux\"\n            }\n        }\n    }\n]\n",
+      "stderr": ""
+    },
+    {
+      "args": [
+        "exec",
+        "cc53b2b5532e19a0425399138be41750eb4ea151e967101430e216ac308bc208",
+        "sh",
+        "-c",
+        "for f in memory.max memory.swap.max memory.current memory.events memory.events.local; do echo $f; cat /sys/fs/cgroup/$f; done"
+      ],
+      "exit_code": 0,
+      "stdout": "memory.max\n33554432\nmemory.swap.max\n0\nmemory.current\n10719232\nmemory.events\nlow 0\nhigh 0\nmax 0\noom 0\noom_kill 0\noom_group_kill 0\nsock_throttled 0\nmemory.events.local\nlow 0\nhigh 0\nmax 0\noom 0\noom_kill 0\noom_group_kill 0\nsock_throttled 0\n",
+      "stderr": ""
+    },
+    {
+      "args": [
+        "wait",
+        "cc53b2b5532e19a0425399138be41750eb4ea151e967101430e216ac308bc208"
+      ],
+      "exit_code": 0,
+      "stdout": "137\n",
+      "stderr": ""
+    },
+    {
+      "args": [
+        "inspect",
+        "cc53b2b5532e19a0425399138be41750eb4ea151e967101430e216ac308bc208"
+      ],
+      "exit_code": 0,
+      "stdout": "[\n    {\n        \"Id\": \"cc53b2b5532e19a0425399138be41750eb4ea151e967101430e216ac308bc208\",\n        \"Created\": \"2026-11-19T04:37:31.551610324Z\",\n        \"Path\": \"sh\",\n        \"Args\": [\n            \"-c\",\n            \"sleep 3; exec awk 'BEGIN { s=sprintf(\\\"%65536s\\\", \\\"\\\"); for(i=0;i<4096;i++) a[i]=s i; print \\\"unexpected survival\\\"; exit 1 }'\"\n        ],\n        \"State\": {\n            \"Status\": \"exited\",\n            \"Running\": false,\n            \"Paused\": false,\n            \"Restarting\": false,\n            \"OOMKilled\": true,\n            \"Dead\": false,\n            \"Pid\": 0,\n            \"ExitCode\": 137,\n            \"Error\": \"\",\n            \"StartedAt\": \"2026-11-19T04:37:31.661658924Z\",\n            \"FinishedAt\": \"2026-11-19T04:37:34.787727806Z\"\n        },\n        \"Image\": \"sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec\",\n        \"ResolvConfPath\": \"/var/lib/docker/containers/cc53b2b5532e19a0425399138be41750eb4ea151e967101430e216ac308bc208/resolv.conf\",\n        \"HostnamePath\": \"/var/lib/docker/containers/cc53b2b5532e19a0425399138be41750eb4ea151e967101430e216ac308bc208/hostname\",\n        \"HostsPath\": \"/var/lib/docker/containers/cc53b2b5532e19a0425399138be41750eb4ea151e967101430e216ac308bc208/hosts\",\n        \"LogPath\": \"/var/lib/docker/containers/cc53b2b5532e19a0425399138be41750eb4ea151e967101430e216ac308bc208/cc53b2b5532e19a0425399138be41750eb4ea151e967101430e216ac308bc208-json.log\",\n        \"Name\": \"/deploypulse-p0-13305ef462-oom\",\n        \"RestartCount\": 0,\n        \"Driver\": \"overlayfs\",\n        \"Platform\": \"linux\",\n        \"MountLabel\": \"\",\n        \"ProcessLabel\": \"\",\n        \"AppArmorProfile\": \"\",\n        \"ExecIDs\": null,\n        \"HostConfig\": {\n            \"Binds\": null,\n            \"ContainerIDFile\": \"\",\n            \"LogConfig\": {\n                \"Type\": \"json-file\",\n                \"Config\": {}\n            },\n            \"NetworkMode\": \"none\",\n            \"PortBindings\": {},\n            \"RestartPolicy\": {\n                \"Name\": \"no\",\n                \"MaximumRetryCount\": 0\n            },\n            \"AutoRemove\": false,\n            \"VolumeDriver\": \"\",\n            \"VolumesFrom\": null,\n            \"ConsoleSize\": [\n                0,\n                0\n            ],\n            \"CapAdd\": null,\n            \"CapDrop\": [\n                \"ALL\"\n            ],\n            \"CgroupnsMode\": \"private\",\n            \"Dns\": null,\n            \"DnsOptions\": [],\n            \"DnsSearch\": [],\n            \"ExtraHosts\": null,\n            \"GroupAdd\": null,\n            \"IpcMode\": \"private\",\n            \"Cgroup\": \"\",\n            \"Links\": null,\n            \"OomScoreAdj\": 0,\n            \"PidMode\": \"\",\n            \"Privileged\": false,\n            \"PublishAllPorts\": false,\n            \"ReadonlyRootfs\": true,\n            \"SecurityOpt\": null,\n            \"UTSMode\": \"\",\n            \"UsernsMode\": \"\",\n            \"ShmSize\": 67108864,\n            \"Runtime\": \"runc\",\n            \"Isolation\": \"\",\n            \"CpuShares\": 0,\n            \"Memory\": 33554432,\n            \"NanoCpus\": 500000000,\n            \"CgroupParent\": \"\",\n            \"BlkioWeight\": 0,\n            \"BlkioWeightDevice\": [],\n            \"BlkioDeviceReadBps\": [],\n            \"BlkioDeviceWriteBps\": [],\n            \"BlkioDeviceReadIOps\": [],\n            \"BlkioDeviceWriteIOps\": [],\n            \"CpuPeriod\": 0,\n            \"CpuQuota\": 0,\n            \"CpuRealtimePeriod\": 0,\n            \"CpuRealtimeRuntime\": 0,\n            \"CpusetCpus\": \"\",\n            \"CpusetMems\": \"\",\n            \"Devices\": [],\n            \"DeviceCgroupRules\": null,\n            \"DeviceRequests\": null,\n            \"MemoryReservation\": 0,\n            \"MemorySwap\": 33554432,\n            \"MemorySwappiness\": null,\n            \"OomKillDisable\": null,\n            \"PidsLimit\": 32,\n            \"Ulimits\": null,\n            \"CpuCount\": 0,\n            \"CpuPercent\": 0,\n            \"IOMaximumIOps\": 0,\n            \"IOMaximumBandwidth\": 0,\n            \"MaskedPaths\": [\n                \"/proc/acpi\",\n                \"/proc/asound\",\n                \"/proc/interrupts\",\n                \"/proc/kcore\",\n                \"/proc/keys\",\n                \"/proc/latency_stats\",\n                \"/proc/sched_debug\",\n                \"/proc/scsi\",\n                \"/proc/timer_list\",\n                \"/proc/timer_stats\",\n                \"/sys/devices/virtual/powercap\",\n                \"/sys/firmware\",\n                \"/sys/devices/system/cpu/cpu0/thermal_throttle\",\n                \"/sys/devices/system/cpu/cpu1/thermal_throttle\",\n                \"/sys/devices/system/cpu/cpu2/thermal_throttle\",\n                \"/sys/devices/system/cpu/cpu3/thermal_throttle\",\n                \"/sys/devices/system/cpu/cpu4/thermal_throttle\",\n                \"/sys/devices/system/cpu/cpu5/thermal_throttle\",\n                \"/sys/devices/system/cpu/cpu6/thermal_throttle\",\n                \"/sys/devices/system/cpu/cpu7/thermal_throttle\",\n                \"/sys/devices/system/cpu/cpu8/thermal_throttle\",\n                \"/sys/devices/system/cpu/cpu9/thermal_throttle\",\n                \"/sys/devices/system/cpu/cpu10/thermal_throttle\",\n                \"/sys/devices/system/cpu/cpu11/thermal_throttle\",\n                \"/sys/devices/system/cpu/cpu12/thermal_throttle\",\n                \"/sys/devices/system/cpu/cpu13/thermal_throttle\",\n                \"/sys/devices/system/cpu/cpu14/thermal_throttle\",\n                \"/sys/devices/system/cpu/cpu15/thermal_throttle\"\n            ],\n            \"ReadonlyPaths\": [\n                \"/proc/bus\",\n                \"/proc/fs\",\n                \"/proc/irq\",\n                \"/proc/sys\",\n                \"/proc/sysrq-trigger\"\n            ]\n        },\n        \"Storage\": {\n            \"RootFS\": {\n                \"Snapshot\": {\n                    \"Name\": \"overlayfs\"\n                }\n            }\n        },\n        \"Mounts\": [],\n        \"Config\": {\n            \"Hostname\": \"cc53b2b5532e\",\n            \"Domainname\": \"\",\n            \"User\": \"\",\n            \"AttachStdin\": false,\n            \"AttachStdout\": true,\n            \"AttachStderr\": true,\n            \"Tty\": false,\n            \"OpenStdin\": false,\n            \"StdinOnce\": false,\n            \"Env\": [\n                \"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\"\n            ],\n            \"Cmd\": [\n                \"sh\",\n                \"-c\",\n                \"sleep 3; exec awk 'BEGIN { s=sprintf(\\\"%65536s\\\", \\\"\\\"); for(i=0;i<4096;i++) a[i]=s i; print \\\"unexpected survival\\\"; exit 1 }'\"\n            ],\n            \"Image\": \"busybox:1.37.0\",\n            \"Volumes\": null,\n            \"WorkingDir\": \"\",\n            \"Entrypoint\": null,\n            \"Labels\": {\n                \"deploypulse.purpose\": \"p0-preflight\"\n            }\n        },\n        \"NetworkSettings\": {\n            \"SandboxID\": \"\",\n            \"SandboxKey\": \"\",\n            \"Ports\": {},\n            \"Networks\": {\n                \"none\": {\n                    \"IPAMConfig\": null,\n                    \"Links\": null,\n                    \"Aliases\": null,\n                    \"DriverOpts\": null,\n                    \"GwPriority\": 0,\n                    \"NetworkID\": \"5f9bd56b26ed69d8c127244078c3db8119d59f0dc28e39218ecf772c12bc3c9b\",\n                    \"EndpointID\": \"\",\n                    \"Gateway\": \"\",\n                    \"IPAddress\": \"\",\n                    \"MacAddress\": \"\",\n                    \"IPPrefixLen\": 0,\n                    \"IPv6Gateway\": \"\",\n                    \"GlobalIPv6Address\": \"\",\n                    \"GlobalIPv6PrefixLen\": 0,\n                    \"DNSNames\": null\n                }\n            }\n        },\n        \"ImageManifestDescriptor\": {\n            \"mediaType\": \"application/vnd.oci.image.manifest.v1+json\",\n            \"digest\": \"sha256:66a6306db78bf2dbf3487f293aa8d6990d8e506fdffab9cc43fe422becf886e4\",\n            \"size\": 610,\n            \"annotations\": {\n                \"com.docker.official-images.bashbrew.arch\": \"amd64\",\n                \"org.opencontainers.image.base.name\": \"scratch\",\n                \"org.opencontainers.image.created\": \"2026-09-08T23:04:09Z\",\n                \"org.opencontainers.image.revision\": \"066dbf90090ab2dbb905310fac2fa10ea39a7ba6\",\n                \"org.opencontainers.image.source\": \"https://github.com/docker-library/busybox.git\",\n                \"org.opencontainers.image.url\": \"https://hub.docker.com/_/busybox\",\n                \"org.opencontainers.image.version\": \"1.37.0-glibc\"\n            },\n            \"platform\": {\n                \"architecture\": \"amd64\",\n                \"os\": \"linux\"\n            }\n        }\n    }\n]\n",
+      "stderr": ""
+    },
+    {
+      "args": [
+        "rm",
+        "-f",
+        "cc53b2b5532e19a0425399138be41750eb4ea151e967101430e216ac308bc208"
+      ],
+      "exit_code": 0,
+      "stdout": "cc53b2b5532e19a0425399138be41750eb4ea151e967101430e216ac308bc208\n",
+      "stderr": ""
+    },
+    {
+      "args": [
+        "ps",
+        "-aq",
+        "--filter",
+        "label=deploypulse.purpose=p0-preflight"
+      ],
+      "exit_code": 0,
+      "stdout": "",
+      "stderr": ""
+    }
+  ],
+  "smoke_pass": true,
+  "limits": {
+    "Memory": 33554432,
+    "MemorySwap": 33554432,
+    "PidsLimit": 32,
+    "NanoCpus": 500000000
+  },
+  "proc_access": {
+    "status": {
+      "readable": false,
+      "error": "[Errno 2] No such file or directory: '/proc/147892/status'"
+    },
+    "fd": {
+      "readable": false,
+      "error": "[Errno 2] No such file or directory: '/proc/147892/fd'"
+    },
+    "net/tcp": {
+      "readable": false,
+      "error": "[Errno 2] No such file or directory: '/proc/147892/net/tcp'"
+    },
+    "cgroup": {
+      "readable": false,
+      "error": "[Errno 2] No such file or directory: '/proc/147892/cgroup'"
+    }
+  },
+  "host_proc_observation_blocked": "[Errno 2] No such file or directory: '/proc/147892/cgroup'",
+  "container_cgroup_before": "memory.max\n33554432\nmemory.swap.max\n0\nmemory.current\n10719232\nmemory.events\nlow 0\nhigh 0\nmax 0\noom 0\noom_kill 0\noom_group_kill 0\nsock_throttled 0\nmemory.events.local\nlow 0\nhigh 0\nmax 0\noom 0\noom_kill 0\noom_group_kill 0\nsock_throttled 0",
+  "memory_samples": [],
+  "final_state": {
+    "Status": "exited",
+    "Running": false,
+    "Paused": false,
+    "Restarting": false,
+    "OOMKilled": true,
+    "Dead": false,
+    "Pid": 0,
+    "ExitCode": 137,
+    "Error": "",
+    "StartedAt": "2026-11-19T04:37:31.661658924Z",
+    "FinishedAt": "2026-11-19T04:37:34.787727806Z"
+  },
+  "oom_limit_pass": true,
+  "cleanup_pass": true
+}
