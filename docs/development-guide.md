@@ -9,7 +9,7 @@
 
 ## 一、工程红线与范围边界
 
-- **明确不做**：复杂 Web 管理后台、多机分布式调度、MySQL / Redis / Kafka、用户登录与权限系统。
+- **明确不做（详见 [`ADR-002`](adr/0002-v1-deployment-topology-and-p0-gate.md)）**：复杂 Web 管理后台、多机分布式调度、MySQL / Redis / Kafka、用户登录与权限系统；v1 亦不做全容器化 `deploypulsed`、cgroup v1 验收、WebSocket / 无限长流无损切流、按权重灰度与同槽多副本。
 - **五条工程红线（禁止降级为玩具）**：
   1. **真实 Docker Engine API**：生产路径必须通过官方 Go Docker SDK 管控镜像与容器，禁止 shell 包装 CLI 或假数据替代（单元测试允许接口替身）。
   2. **真无损蓝绿切流（零 502）**：候选完整 Nginx 配置校验（`nginx -t -c`）+ 原子替换 + `nginx -s reload` 平滑重载 + 旧容器连接排空后 `SIGTERM` 优雅退出，禁止强杀旧容器导致 502。
@@ -40,6 +40,7 @@ DeployPulse/
 ├── demo-app/                 # 可控 4 故障演示服务与多阶段瘦身 Dockerfile
 ├── deploy/                   # Docker Compose（Nginx、Prometheus、Alertmanager、Grafana）
 ├── scripts/                  # 零 502 并发压测脚本、故障演练与回归脚本
+├── docs/                     # 开发指导、Append-Only ADR（docs/adr/）与原始机测实证
 ├── Makefile
 └── .github/workflows/ci.yml
 ```
@@ -54,25 +55,26 @@ stateDiagram-v2
     PRECHECKING --> SWITCHING: 新槽位启动且探针预检通过
     SWITCHING --> OBSERVING: Nginx 校验重载 + 旧容器排空完成
     OBSERVING --> SUCCEEDED: 观察窗结束无异常
-    PENDING --> FAILED: 锁冲突/参数错误/重启中断
+    PENDING --> FAILED: 重启中断/异步前置失败
     BUILDING --> FAILED: 构建或指纹校验失败/重启中断
     PRECHECKING --> FAILED: 探针失败/重启中断(清理新槽位)
-    SWITCHING --> FAILED: 切流失败(保底维持旧槽位)
-    OBSERVING --> FAILED: 告警或 OOM 触发(生成留证并自动回滚)
+    SWITCHING --> FAILED: 切流或排空失败(保底维持健康槽位)
+    OBSERVING --> FAILED: 告警或 OOM/Die 触发(留证并自动回滚)
     SUCCEEDED --> [*]
     FAILED --> [*]
 ```
 
-- **回滚审计约定**：回滚动作新建一条独立发布单（`trigger_type = auto_rollback | manual_rollback`，`rollback_of` 指向原异常单 ID），原异常单进入 `FAILED` 并通过 `incident_reports.deploy_id` 关联留证报告，保持历史链路线性可追溯。
+- **合法迁移与入库前直拒约定（[`ADR-006`](adr/0006-four-table-minimal-columns-and-409-lock-rejection.md)、[`ADR-008`](adr/0008-rollback-7-state-flow-and-no-recursive-rollback.md)）**：7×7 矩阵严格仅包含 10 条合法迁移（`T1`～`T10`）与 39 条非法拒绝（领域白名单 + SQLite CAS `WHERE id=? AND status=?` 双层守卫）；参数非法（`400`）、同服务并发锁冲突（`409`）及 `OPEN` 常规发版（`423`）均于入库前同步拒绝、不落垃圾单。
+- **回滚审计约定（[`ADR-008`](adr/0008-rollback-7-state-flow-and-no-recursive-rollback.md)、[`ADR-009`](adr/0009-circuit-breaker-failure-counting-and-open-boundary.md)、[`ADR-010`](adr/0010-atomic-service-lock-handover-on-auto-rollback.md)）**：回滚动作新建独立发布单（`trigger_type = auto_rollback | manual_rollback`，`rollback_of` 指向原单 ID），完整复用 7 态线性路径无捷径（`auto_rollback` 在 `T10` 短事务中初始落盘 `PENDING` 并原子移交锁，任一阶段失败严禁递归并直达 `OPEN`）；原异常单进入 `FAILED` 并通过 `incident_reports.deploy_id` 关联留证报告，保持历史链路线性可追溯。
 
-### 3. SQLite 4 张核心表契约
+### 3. SQLite 4 张核心表契约（[`ADR-006`](adr/0006-four-table-minimal-columns-and-409-lock-rejection.md) 冻结终版字段边界，严守仅 4 表）
 
 | 表名 | 字段定义 |
 | :--- | :--- |
-| `services` | `name`（主键）、`active_slot`（`blue`/`green`）、`stable_version`、`stable_image_tag`、`stable_image_sha256`、`last_rollback_at`、`consecutive_failures`、`circuit_state`（`CLOSED`/`OPEN`）、`circuit_opened_at`、`updated_at` |
-| `deployments` | `id`（主键）、`service_name`、`trigger_type`（`cli`/`webhook`/`manual_rollback`/`auto_rollback`）、`version`、`image_tag`、`image_sha256`、`target_slot`、`status`（7 态）、`error_reason`、`rollback_of`、`created_at`、`updated_at`、`finished_at` |
-| `service_locks` | `service_name`（主键）、`deploy_id`、`holder_pid`、`acquired_at`、`expires_at` |
-| `incident_reports` | `id`（主键）、`service_name`、`deploy_id`、`trigger_source`（`alertmanager`/`docker_oom`）、`summary`、`report_path`、`created_at` |
+| `services` | `name`（主键）、`active_slot`（`blue`/`green`）、`stable_deploy_id`（当前稳定单 ID）、`stable_version`、`stable_image_tag`、`stable_image_sha256`、`last_rollback_at`、`consecutive_failures`、`circuit_state`（`CLOSED`/`OPEN`）、`circuit_opened_at`、`updated_at` |
+| `deployments` | `id`（主键）、`service_name`、`trigger_type`（`cli`/`webhook`/`manual_rollback`/`auto_rollback`）、`version`、`image_tag`、`image_sha256`、`target_slot`、`container_id`（三方核验容器 ID）、`status`（7 态）、`error_reason`、`rollback_of`、`switched_at`（观察窗起点）、`observation_deadline`（观察窗截止）、`created_at`、`updated_at`、`finished_at` |
+| `service_locks` | `service_name`（主键）、`deploy_id`、`holder_pid`、`holder_instance_id`（单次启动随机实例 ID，防 PID 重用）、`acquired_at`、`expires_at` |
+| `incident_reports` | `id`（主键）、`service_name`、`deploy_id`、`trigger_source`（`alertmanager`/`docker_oom`/`docker_die`）、`dedup_key`（多源事件持久化幂等键）、`summary`、`report_path`（不含后缀基准路径，映射 `.json`/`.md` 双文件）、`created_at` |
 
 ---
 
@@ -82,8 +84,8 @@ stateDiagram-v2
 
 | 阶段 | 阶段名称 | 前置依赖 | 当前状态 |
 | :--- | :--- | :--- | :--- |
-| `DP-P0` | 开发环境与工具链校验 | 无 | `[ ] 进行中（缺 strace / tcpdump）` |
-| `DP-P1` | 架构设计与接口契约固化 | `DP-P0` | `[ ] 已建仓，契约待固化（P0 出口未通过）` |
+| `DP-P0` | 开发环境与工具链校验 | 无 | `[ ] 进行中（缺 strace / tcpdump 及宿主非 root /proc 实测）` |
+| `DP-P1` | 架构设计与接口契约固化 | `DP-P0` | `[ ] 进行中（已建仓并冻结 ADR-001～014，DP-1.2～1.5 契约文件待落盘；P0 出口未通过）` |
 | `DP-P2` | 工程脚手架、基础设施与可控 Demo 标靶 | `DP-P1` | `[ ] 待开始` |
 | `DP-P3` | 核心发布引擎与无损蓝绿切流 | `DP-P2` | `[ ] 待开始` |
 | `DP-P4` | 接入层实现（CLI 与 Git Webhook） | `DP-P3` | `[ ] 待开始` |
@@ -107,7 +109,7 @@ stateDiagram-v2
 
 ### `DP-P1`：架构设计与接口契约固化
 
-**指导要点**：固化目录、状态迁移矩阵、4 表 DDL、REST / Webhook / CLI 契约与 `config.yaml` 模板，并同步落定第四节列出的调研待决项（观察窗时间语义、重启交叉核验、排空超时边界与告警身份）。
+**指导要点**：14 项核心架构决策已冻结于 [`docs/adr/README.md`](adr/README.md)（`ADR-001`～`ADR-014`）；`DP-1.2`～`DP-1.5` 须严格依据已冻结 ADR 落盘状态迁移矩阵、4 表 DDL 迁移 SQL、REST / Webhook / CLI 契约与 `config.yaml` 模板（进入 `DP-P2` 编码前仍须先通过 `DP-P0` 出口，见 [`ADR-002`](adr/0002-v1-deployment-topology-and-p0-gate.md)）。
 
 - [x] `DP-1.1` 创建本地 `DeployPulse` 仓库与目录结构，初始化 `.gitignore` 与 `README.md` 骨架。
 - [ ] `DP-1.2` 固化 7 态状态枚举与合法迁移表（拒绝非法跃迁）。
@@ -121,8 +123,8 @@ stateDiagram-v2
 ### `DP-P2`：工程脚手架、基础设施与可控 Demo 标靶
 
 **指导与避坑要点**：
-- **SQLite 并发**：每个新连接生效 `PRAGMA journal_mode=WAL` 与 `PRAGMA busy_timeout=5000`；状态更新带前置状态条件（`WHERE id=? AND status=?`）并校验 `RowsAffected == 1`。
-- **Docker SDK**：按契约使用 `github.com/docker/docker/client` 并带 `client.WithAPIVersionNegotiation()`（见第四节路径差异说明）；预创建自定义桥接网络（如 `deploypulse-net`）；面向接口抽象便于单测注入替身，生产 100% 走真实 Daemon。
+- **SQLite 并发（[`ADR-004`](adr/0004-sqlite-driver-version-and-wal-baseline.md)）**：驱动实际嵌入/链接引擎须满足 `sqlite_version() >= 3.51.3`（启动与单测强断言，防 WAL-reset）；每个新连接生效 `PRAGMA journal_mode=WAL` 与 `PRAGMA busy_timeout=5000`；长耗时 I/O 禁持 DB 事务；状态更新带前置状态条件（`WHERE id=? AND status=?`）并校验 `RowsAffected == 1`。
+- **Docker SDK（[`ADR-003`](adr/0003-docker-engine-go-sdk-module-path.md)）**：已显式更新契约为上游官方推荐 `github.com/moby/moby/client`（保留默认 API 版本自动协商，锁定兼容本机 Engine `29.9.3` 的精确版本，禁不受控 `@latest`）；预创建自定义桥接网络（如 `deploypulse-net`）；面向接口抽象便于单测注入替身，生产 100% 走真实 Daemon。
 - **可控标靶 `demo-app`**：暴露 `/healthz`、`/api/ping`、`/metrics`（HTTP 状态码计数与耗时 Histogram）；必须捕获 `SIGINT`/`SIGTERM` 并调用 `http.Server.Shutdown(ctx)` 排空在途请求；通过 `FAULT_MODE` 注入 `probe_fail`、`slow`、`error_5xx`、`oom`（周期分配并**逐页写字节**避开延迟分配，突破 `--memory` 触发真实内核 OOMKilled）；编写多阶段瘦身 `Dockerfile` 并记录瘦身前后体积。
 
 - [ ] `DP-2.1` 初始化 `go.mod`，实现配置加载模块与基于 `log/slog` 的结构化 JSON 日志。
@@ -142,8 +144,8 @@ stateDiagram-v2
 - **零 502 切流三要素**：
   1. upstream 仅写入当前健康新容器的可达地址（建议取 `deploypulse-net` 内容器 IP），不残留已停旧槽位避免 DNS 解析失败；
   2. 同文件系统渲染候选 upstream 及引用它的完整校验配置 → 在真实 Nginx 容器内执行 `nginx -t -c <candidate-full-config>` → `os.Rename` 原子替换（目录挂载，避开单文件 bind mount 旧 inode 风险）→ `nginx -s reload` 并经实际业务响应确认新 worker 已切换（**磁盘配置、`reload` 命令返回值、当前处理流量的 worker 是三个不同事实**，信号发送成功不等于切换完成）；
-  3. 等待排空窗口（检查旧连接归零或达到 `drain_timeout`）后再 `ContainerStop` 发 `SIGTERM` 优雅下线；超时仍有在途请求不得强杀并虚报零错误成功。首版零 502 验收覆盖 HTTP 持续并发、慢请求与 `keep-alive`（计入全部非 200、连接断开与超时），无限长流 / WebSocket 等须另行明确，不得从有限压测外推。
-- **启动收敛 `ReconcileOnStartup()`**：扫描所有非终态单——`PENDING`/`BUILDING`/`PRECHECKING` 清理残留新槽位并置 `FAILED(interrupted_by_restart)`；`SWITCHING` 遵循 Nginx 三事实分离原则，对照磁盘配置、容器状态与**实际流量验证**恢复健康指向并同步 `active_slot`（不可仅读磁盘文件断言已生效）；`OBSERVING` 依健康状态与剩余观察期续观、收敛或回滚，确认旧流程结束后释放锁。
+  3. 等待排空窗口（通过业务容器在途请求指标与 Nginx 旧 worker 状态检查归零，不隐式依赖未打通的宿主 `/proc`）后再 `ContainerStop` 发 `SIGTERM` 优雅下线，配置须满足不等式 A（[`ADR-007`](adr/0007-timing-inequalities-probe-and-zero-502-thresholds.md)）；超时仍有在途请求不得强杀并虚报成功，按 [`ADR-011`](adr/0011-drain-timeout-keep-old-container-and-active-slot.md) 保旧容器、同步 `active_slot` 为新槽、原单置 `FAILED` 并显式告警无观测风险。首版零 502 验收覆盖 HTTP 持续并发、慢请求与 `keep-alive`（计入全部非 200、连接断开与超时），无限长流 / WebSocket 等划出 v1，不得从有限压测外推。
+- **启动收敛 `ReconcileOnStartup()`（[`ADR-012`](adr/0012-switching-crash-recovery-traffic-first-reconciliation.md)）**：锁定「三方核验实测线上流量归属」为第一判据——`PENDING`/`BUILDING`/`PRECHECKING` 清理残留新槽并置 `FAILED(interrupted_by_restart)`；`SWITCHING` 若流量仍在旧槽则保守回退备份并清新槽，若流量已在新槽则严禁删在线新容器，补执行残留旧容器无强杀排空后经 `T7` 续观并重绑持锁；`OBSERVING` 依健康状态与 `observation_deadline` 原地续观（重绑持锁）、收敛或回滚，严禁凭 TTL/PID 盲抢有效锁。
 
 - [ ] `DP-3.1` 实现多阶段镜像构建器 + SHA-256 制品指纹记录与发版 / 回滚前二次校验。
 - [ ] `DP-3.2` 实现服务级并发互斥锁（内存锁 + `service_locks` 主键约束），拒绝同服务并发发版。
@@ -158,7 +160,7 @@ stateDiagram-v2
 
 ### `DP-P4`：接入层实现（CLI 与 Git Webhook）
 
-**指导要点**：控制面暴露 REST API 与 `POST /webhook/git`（解析 Push 分支与 Commit SHA，支持可选 HMAC-SHA256 验签）；`deploypulsed` 通过根 `context.Context` 捕获 `SIGINT`/`SIGTERM` 优雅退出；CLI 支持表格与 `--json` 输出。
+**指导要点（[`ADR-014`](adr/0014-control-plane-minimal-access-and-build-allowlist.md)）**：控制面管理 REST API 默认仅绑 `127.0.0.1`（可选单一静态 Bearer Token，绝无账号/RBAC），`POST /webhook/git` 配置 Secret 时强制 HMAC-SHA256 验签，构建上下文、Dockerfile 与允许分支全量静态声明于 `config.yaml` 白名单；`deploypulsed` 通过根 `context.Context` 捕获 `SIGINT`/`SIGTERM` 优雅退出；CLI 为纯 HTTP 薄客户端，支持表格与 `--json` 输出。
 
 - [ ] `DP-4.1` 实现控制面 HTTP Server：REST API（`deploy`/`status`/`history`/`rollback`/`unlock`/`report`）与 `POST /webhook/git`。
 - [ ] `DP-4.2` 实现 `deploypulsed` 信号捕获与 Context 优雅退出。
@@ -170,10 +172,10 @@ stateDiagram-v2
 ### `DP-P5`：可观测体系、环形留证与防雪崩自动回滚
 
 **指导与避坑要点**：
-- **指标与编排**：控制面 `/metrics` 暴露宿主机 / 容器体征（CPU、内存 / Swap、磁盘、FD）与平台指标（发布 / 回滚计数、熔断态）；Prometheus 直接抓取各业务容器（避免经 Nginx 混合计数）；`deploy/docker-compose.yml` 编排 `Nginx + Prometheus + Alertmanager + Grafana`（含配置与预置面板）。
-- **观察窗环形采样**：泛型并发安全 `RingBuffer[Snapshot]`（如保留最近 60s、每秒 1 帧）；容器启动 / 进入观察窗后采样 `/proc/<pid>/status`（VmRSS、Threads）、`/proc/<pid>/fd`、cgroup 内存及 `memory.events`（由 `/proc/<pid>/cgroup` 动态解析，兼容 v2/v1）、容器网络命名空间 socket 状态（`/proc/<pid>/net/tcp` 或 `nsenter` + `ss`；需明确 **`/proc/<pid>/net/tcp` 为该网络命名空间（netns）的 socket 视图，而非某进程独占连接列表**）。环形采样不承诺每次内核 OOM 均有固定帧数或毫秒级延迟，须如实记录采样频率、最后采样时间、缺失原因与事件到达时间；宿主 PID 不可见时必须显式标记不可用，禁止填零伪造。
-- **双通道监听与留证**：通道 A 接收 `POST /webhook/alertmanager`（5xx / P99 告警）；通道 B 提前订阅 Docker Container `oom` / `die` Events。触发时先冻结环形帧 + 拉取退前 200 行日志 + `ContainerInspect`（`OOMKilled` 为主证据）+ cgroup OOM 事件，再清理容器；输出 JSON + Markdown 报告落盘入库。
-- **防雪崩**：逐条校验告警 `status`、标签（`service` / `deploy_id` / `version` / `slot`）、`startsAt` 与 `fingerprint`，过滤滞后告警并对多渠道事件去重；冷却期内只留证不重复回滚；连续失败达阈值或无可用稳定制品时置 `circuit_state = OPEN`，仅人工 `deploypulse unlock <service>` 解锁。
+- **指标与编排（[`ADR-005`](adr/0005-prometheus-file-sd-service-discovery.md)）**：控制面 `/metrics` 暴露宿主机 / 容器体征（CPU、内存 / Swap、磁盘、FD）与平台指标（发布 / 回滚计数、熔断态）；Prometheus 通过 **`file_sd_configs`**（控制面原子写共享目录 JSON targets，禁挂 `docker.sock`、禁经 Nginx 混采）直抓各业务容器并附带 `service`/`deploy_id`/`version`/`slot`；`deploy/docker-compose.yml` 编排 `Nginx + Prometheus + Alertmanager + Grafana`。
+- **观察窗环形采样**：泛型并发安全 `RingBuffer[Snapshot]`（默认保留最近 60s、每秒 1 帧、单容器 `<= 2 MiB`）；新容器启动即开启采样 `/proc/<pid>/status`（VmRSS、Threads）、`/proc/<pid>/fd`、cgroup 内存及 `memory.events`/`memory.events.local`（由 `/proc/<pid>/cgroup` 动态解析，兼容 v2/v1）、容器网络命名空间 socket 状态（`/proc/<pid>/net/tcp` 或 `nsenter` + `ss`；需明确 **`/proc/<pid>/net/tcp` 为该网络命名空间（netns）的 socket 视图，而非某进程独占连接列表**）。环形采样不承诺每次内核 OOM 均有固定帧数或毫秒级延迟，须如实记录采样频率、最后采样时间、缺失原因与事件到达时间；宿主 PID 不可见或容器瞬亡丢帧时必须显式标记 `unavailable`，禁止填零伪造。
+- **双通道监听与留证（[`ADR-013`](adr/0013-post-observing-incident-scope-and-immutable-succeeded.md)）**：通道 A 接收 `POST /webhook/alertmanager`（5xx / P99 告警）；通道 B 提前订阅 Docker Container `oom` / `die` Events（非 OOM 意外死亡归类 `docker_die`，严禁仅凭退出码 `137` 误标 `docker_oom`）。触发时先冻结环形帧 + 拉取退前 200 行日志 + `ContainerInspect`（`OOMKilled` 为主证据）+ cgroup OOM 事件，再清理容器；输出同源 JSON + Markdown 报告落盘入库。v1 自动回滚仅作用于 `OBSERVING` 观察窗内，窗外异常严守 `SUCCEEDED` 终态不可变，仅完整留证与打点。
+- **防雪崩（[`ADR-008`](adr/0008-rollback-7-state-flow-and-no-recursive-rollback.md)、[`ADR-009`](adr/0009-circuit-breaker-failure-counting-and-open-boundary.md)、[`ADR-010`](adr/0010-atomic-service-lock-handover-on-auto-rollback.md)）**：逐条校验告警 `status`、标签（`service` / `deploy_id` / `version` / `slot`）、`startsAt >= switched_at` 与 `fingerprint`，持久化 `dedup_key` 去重；冷却期内只抑回滚不抑留证且照常 `+1` 计数；`T10` 单短事务原子移交锁至新建 `PENDING` 的 `auto_rollback` 单；`auto_rollback` 任一阶段失败禁递归直达 `OPEN`；`OPEN` 拒绝常规发版与自动回滚（`423`），允许人工 `manual_rollback` 紧急止血但维持 `OPEN` 直至人工 `deploypulse unlock <service>` 解锁。
 
 - [ ] `DP-5.1` 实现 Go `/metrics` 采集模块（宿主机 / 容器体征 + 平台状态指标）。
 - [ ] `DP-5.2` 编写 `deploy/docker-compose.yml`、`prometheus.yml`、`alerts.yml`、`alertmanager.yml` 与 Grafana 预置面板。
@@ -211,18 +213,26 @@ stateDiagram-v2
 
 ---
 
-## 四、首轮技术调研结论与 P1 待固化项
+## 四、首轮技术调研结论与阶段一已冻结架构决策（ADR-001～ADR-014）
 
-> 以下为 2026-11-19 首轮调研结论，作为 `DP-P1` 契约固化与后续实现的输入，**不代表 `DP-1.2`～`DP-1.5` 已完成**。
+> **阶段一收口状态（2026-11-20）**：2026-11-19 首轮调研暴露的全部待决项与阶段一定界议题（`Q01`～`Q14`）已由人工逐条拍板，并全部冻结为 Append-Only 架构决策记录（总索引见 **[`docs/adr/README.md`](adr/README.md)**）。**注意**：ADR 冻结不代表 `DP-1.2`～`DP-1.5` 契约文件已落盘，也不代表 `DP-P0` 出口或任何后续压测指标已通过实测。
 
-| 主题 | 调研事实与风险（含上游官方文档溯源） | 待在 DP-P1 / P2 固化的决策 |
+### 1. 调研风险与对应已冻结 ADR 映射
+
+| 主题 | 调研事实与风险（含上游官方文档溯源） | 已冻结架构决策（Append-Only ADR） |
 | :--- | :--- | :--- |
-| **部署形态** | `deploypulsed` 需读取宿主 `/proc` 与 cgroup，建议首版采用「宿主机运行 `deploypulsed` + Compose 运行四组件」；能连 Docker Daemon 不等于能做宿主采样。 | 明确宿主机运行权限要求；全容器化方案待验证宿主 PID / netns / cgroup 挂载后再决定是否支持，当前不宣称为已支持能力。 |
-| **Docker SDK 路径** | 原契约指定 `github.com/docker/docker/client` + `WithAPIVersionNegotiation()`；当前 [Docker 官方 SDK 文档](https://docs.docker.com/reference/api/engine/sdk/) 推荐 `github.com/moby/moby/client`，[新客户端参考](https://pkg.go.dev/github.com/moby/moby/client#WithAPIVersionNegotiation) 说明新版默认协商、原选项为 deprecated no-op；[旧路径 v28.5.2 的文档](https://pkg.go.dev/github.com/docker/docker@v28.5.2%2Bincompatible/client) 仍展示旧接口但未验证与本机 Engine `29.9.3`（API `1.56` / 最低 `1.40`）兼容性。 | 当前保留原契约不动，禁止不受控 `go get ...@latest`；DP-P1/P2 显式评估并冻结兼容版本，实测 Ping/Build/Inspect/Stop/Logs/Stats/Events，若切换官方新路径须同步更新契约并保留自动协商语义。 |
-| **Nginx 校验与排空** | [Nginx 命令行文档](https://nginx.org/en/docs/switches.html) 说明普通 `nginx -t` 仅校验正式配置引用的文件；单文件 bind mount 存在 rename 后旧 inode 风险；[Nginx 控制文档](https://nginx.org/en/docs/control.html) 描述旧 worker 继续处理旧客户端——**磁盘配置、`reload` 命令返回值、当前处理流量的 worker 是三个不同事实**，重启恢复必须对照实际流量验证；[Docker stop 文档](https://docs.docker.com/reference/cli/docker/container/stop/) 说明宽限期结束会 `SIGKILL`。 | 统一目录挂载与 `nginx -t -c <候选完整配置>`；明确 `drain_timeout`、业务最长请求耗时、Nginx worker 退出、应用 `Shutdown` 超时与 Docker stop 超时关系；排空超时仍有在途请求时保留旧容器并记失败（不新增顶层状态、不强杀报成功）；首版验收覆盖 HTTP 持续并发、慢请求与 `keep-alive`（计入全部非 200、断连、超时），无限长流 / WebSocket 边界须另行明确。 |
-| **OOM 采样与证据** | [内核 cgroup v2 文档](https://docs.kernel.org/admin-guide/cgroup-v2.html) 定义 `memory.current`、`memory.max`、`memory.events`（层级计数）与 `memory.events.local`（本级计数）；本机为 cgroup v2 + `systemd` 驱动；`/proc/<pid>/net/tcp` 为**网络命名空间（netns）socket 视图**，非某进程独占连接列表；环形采样不保证固定帧数或毫秒级延迟；`OOMKilled=true` 为主证据，退出码 `137` 单独不足以判定 OOM；容器退出后 cgroup 可能消失。 | 从 `/proc/<pid>/cgroup` 动态解析路径（禁硬编码 `docker/<id>`）；新容器启动即订阅 Events 并采样，记录采样频率、最后采样时间、缺失原因与事件到达时间；宿主 PID 不可见时显式标不可用禁填零；先冻结快照 / Inspect / Logs 再移除容器；多源 OOM 信号去重；cgroup v1 另行适配验证。 |
-| **SQLite 与重启一致性** | 参考 [SQLite WAL](https://www.sqlite.org/wal.html) 与 [PRAGMA busy_timeout](https://sqlite.org/pragma.html#pragma_busy_timeout)：`busy_timeout` 为连接级设置；部分旧版 SQLite 存在 WAL-reset 问题（`3.51.3` 及回补版修复）；现 4 表尚无独立观察窗起点（`switched_at` / `observation_deadline`），`updated_at` 可能被其他更新覆盖；PID / TTL 单独不足以安全抢锁。 | 确保连接池全连接应用 PRAGMA 并核验驱动实际嵌入的 SQLite 版本；长耗时步骤不持 DB 事务；在 4 表内明确观察窗起点 / 截止时间，以及磁盘 Nginx 配置、容器 Labels、DB 记录三方交叉核验字段（覆盖 rename 后 reload 前与 reload 后 DB 提交前崩溃）。 |
-| **回滚目标与观测时序** | 人工回滚刚成功的稳定版需从历史选上一合格制品（不可把当前 stable 误当上一版）；[Alertmanager Webhook](https://prometheus.io/docs/alerting/latest/configuration/#webhook_config) 提供 `status`/`labels`/`startsAt`/`fingerprint`，仅凭时间过滤不能可靠隔离 PromQL 窗口中的上一版样本；[Prometheus 查询函数](https://prometheus.io/docs/prometheus/latest/querying/functions/#histogram_quantile) 说明经典 Histogram 分位数聚合须保留 `le` 标签；无流量 `NaN` 不可写成健康。 | 明确 `stable_*` 推进与历史回滚选型规则、连续失败计数增减 / 清零、冷却期与无稳定版直接 `OPEN` 规则；告警携带 `service`/`deploy_id`/`version`/`slot`；明确动态槽位 Prometheus target 发现方式与 P99 无流量处理；观察窗须覆盖 scrape + 告警 `for` + `group_wait` + 投递处理耗时。 |
+| **基线治理与部署形态** | `deploypulsed` 需读取宿主 `/proc` 与 cgroup；能连 Docker Daemon 不等于能做宿主采样；原始 P0 机测证据须永久可审计且与外部《纠偏清单》双同步。 | [`ADR-001`](adr/0001-baseline-evidence-and-checklist-sync.md)（基线干净 + 4 份原始实证保留 + 双清单同步）；[`ADR-002`](adr/0002-v1-deployment-topology-and-p0-gate.md)（冻结 v1 为宿主机原生 `deploypulsed` + Compose 四组件、`NG-A1~A6` / `NG-V1~V9` 与进 `DP-P2` 前强过 `DP-P0` 门禁）。 |
+| **Docker SDK 路径** | 原契约指定 `github.com/docker/docker/client` + `WithAPIVersionNegotiation()`；当前 [Docker 官方 SDK 文档](https://docs.docker.com/reference/api/engine/sdk/) 推荐 `github.com/moby/moby/client`，[新客户端参考](https://pkg.go.dev/github.com/moby/moby/client#WithAPIVersionNegotiation) 说明新版默认协商、原选项为 deprecated no-op；[旧路径 v28.5.2 的文档](https://pkg.go.dev/github.com/docker/docker@v28.5.2%2Bincompatible/client) 仍展示旧接口但未验证与本机 Engine `29.9.3`（API `1.56` / 最低 `1.40`）兼容性。 | [`ADR-003`](adr/0003-docker-engine-go-sdk-module-path.md)（显式更新契约采用 `github.com/moby/moby/client`、保留默认自动协商、锁定兼容版本禁 `@latest`，`DP-2.3` 实测验收）。 |
+| **Nginx 校验、排空与切流门槛** | [Nginx 命令行文档](https://nginx.org/en/docs/switches.html) 说明普通 `nginx -t` 仅校验正式配置引用的文件；单文件 bind mount 存在 rename 后旧 inode 风险；[Nginx 控制文档](https://nginx.org/en/docs/control.html) 描述旧 worker 继续处理旧客户端——**磁盘配置、`reload` 命令返回值、当前处理流量的 worker 是三个不同事实**；[Docker stop 文档](https://docs.docker.com/reference/cli/docker/container/stop/) 说明宽限期结束会 `SIGKILL`。 | [`ADR-007`](adr/0007-timing-inequalities-probe-and-zero-502-thresholds.md)（冻结排空链不等式 A、探针门槛与零 502 In/Out-of-Scope 流量及压测门槛）；[`ADR-011`](adr/0011-drain-timeout-keep-old-container-and-active-slot.md)（`S6` 排空超时保旧不强杀、同步 `active_slot` 为新槽、显式告警无观测风险）。 |
+| **OOM 采样、发现与作用域** | [内核 cgroup v2 文档](https://docs.kernel.org/admin-guide/cgroup-v2.html) 定义 `memory.current`、`memory.max`、`memory.events`（层级计数）与 `memory.events.local`（本级计数）；本机为 cgroup v2 + `systemd` 驱动；`/proc/<pid>/net/tcp` 为**网络命名空间（netns）socket 视图**，非某进程独占连接列表；环形采样不保证固定帧数或毫秒级延迟；`OOMKilled=true` 为主证据，退出码 `137` 单独不足以判定 OOM；容器退出后 cgroup 可能消失。 | [`ADR-005`](adr/0005-prometheus-file-sd-service-discovery.md)（Prometheus `file_sd_configs` 原子直采禁混采禁挂 `docker.sock`）；[`ADR-013`](adr/0013-post-observing-incident-scope-and-immutable-succeeded.md)（启动即采、区分 `docker_oom`/`docker_die`、`/proc` 不可见标 `unavailable` 禁填零、v1 自动回滚限 `OBSERVING` 窗内、`SUCCEEDED` 终态不可变）。 |
+| **SQLite、4 表扩展与重启一致性** | 参考 [SQLite WAL](https://www.sqlite.org/wal.html) 与 [PRAGMA busy_timeout](https://sqlite.org/pragma.html#pragma_busy_timeout)：`busy_timeout` 为连接级设置；部分旧版 SQLite 存在 WAL-reset 问题（`3.51.3` 及回补版修复）；原 4 表缺观察窗起点、容器三方核验、稳定单指针、去重键与实例 ID；PID / TTL 单独不足以安全抢锁。 | [`ADR-004`](adr/0004-sqlite-driver-version-and-wal-baseline.md)（`sqlite_version() >= 3.51.3` 强断言 + 全连接 PRAGMA + 短事务 CAS）；[`ADR-006`](adr/0006-four-table-minimal-columns-and-409-lock-rejection.md)（4 表 6 项最小补列 + `docker_die` + 锁冲突入库前直拒 `409`）；[`ADR-012`](adr/0012-switching-crash-recovery-traffic-first-reconciliation.md)（三方核验实测线上流量归属优先、`S10c`/`S10d` 续观重绑持续持锁）。 |
+| **回滚、防雪崩与接入安全面** | 人工回滚刚成功的稳定版需从历史选上一合格制品；[Alertmanager Webhook](https://prometheus.io/docs/alerting/latest/configuration/#webhook_config) 提供 `status`/`labels`/`startsAt`/`fingerprint`，仅时间过滤不足以隔离窗口旧样本；[Prometheus 查询函数](https://prometheus.io/docs/prometheus/latest/querying/functions/#histogram_quantile) 要求保留 `le` 标签；无流量 `NaN` 不可写成健康。 | [`ADR-007`](adr/0007-timing-inequalities-probe-and-zero-502-thresholds.md)（自洽观察链不等式 B：`safety_margin=25s`，`60s > 50s`）；[`ADR-008`](adr/0008-rollback-7-state-flow-and-no-recursive-rollback.md)（7 态无捷径、`auto_rollback` 任一阶段失败直达 `OPEN`）；[`ADR-009`](adr/0009-circuit-breaker-failure-counting-and-open-boundary.md)（全路径失败计数、`T9` 按 `trigger_type` 分支、`OPEN` 放行应急 `manual_rollback`）；[`ADR-010`](adr/0010-atomic-service-lock-handover-on-auto-rollback.md)（`T10` 锁原子移交）；[`ADR-014`](adr/0014-control-plane-minimal-access-and-build-allowlist.md)（`127.0.0.1` 最小访问面与构建静态白名单）。 |
+
+### 2. 阶段一定界验收基线摘要（直通 `DP-P1` 契约与 `DP-P6` 回归测试）
+
+- **范围与 Non-Goals**：架构硬红线 `NG-A1`～`NG-A6` + 首版平台/协议边界 `NG-V1`～`NG-V9`（详见 `ADR-002`）。
+- **状态机与 I/O 定界**：覆盖 CLI（6 子命令）、管理 REST API、`POST /webhook/git`、`POST /webhook/alertmanager`、Docker Events、Prometheus 指标与同源 JSON+MD 留证报告 7 大边界；7×7 矩阵严格为 10 条合法迁移（`T1`～`T10`）+ 39 条非法拒绝（详见 `ADR-006`、`ADR-008`～`ADR-010`、`ADR-014`）。
+- **可证伪验收场景矩阵（`S1`～`S12`，全部为待实测验收红线）**：涵盖正常零 502 蓝绿切流（`S1`）、探针预检拦截（`S2`）、P99/5xx 告警回滚（`S3`/`S4`）、真 OOM 与非 OOM `docker_die` 留证（`S5a`/`S5b`）、排空超时保旧（`S6`）、无流量 `NaN`/滞后过滤/多源去重（`S7a`～`S7c`）、`/proc` 不可见或瞬亡诚实降级（`S8a`/`S8b`）、冷却计数/熔断 `OPEN`/无稳定版/人工回滚/禁递归回滚（`S9a`～`S9f`）、4 断点 `kill -9` 重启收敛与禁盲抢锁（`S10a`～`S10e` + 双槽皆坏）、并发 `409` 与 SHA-256 篡改拦截（`S11a`/`S11b`）及 Nginx 损坏候选配置拦截（`S12`）。
 
 ---
 
