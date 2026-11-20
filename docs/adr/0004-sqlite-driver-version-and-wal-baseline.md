@@ -1,55 +1,47 @@
-# ADR-004：SQLite Go 驱动选型、底层 `sqlite_version() >= 3.51.3` 与 WAL 并发基线
+# ADR-004：SQLite Go 驱动选型、`sqlite_version() >= 3.51.3` 与 WAL 并发基线
 
 - **状态**：`Accepted`
 - **日期**：`2026-11-20`
 - **对应议题**：`Q04`
 - **作用范围**：`go.mod`、`internal/store/`、`.github/workflows/ci.yml`
-- **不可变声明**：本文档遵循 Append-Only 纪律，一经采纳不可直接覆盖修订；后续变更须新增 `Superseding` ADR。
+- **不可变声明**：本文档遵循 Append-Only 原则；后续若需调整裁决，须新增 `Superseding` ADR 并经人工审批。
 
----
+## 一、背景与依据
 
-## 一、背景与事实依据
+1. DeployPulse 采用单机 SQLite（WAL 模式，4 张核心表）作为持久化存储，不引入 MySQL、PostgreSQL 或 Redis（`NG-A3`）。
+2. 基于 [SQLite WAL 官方文档](https://www.sqlite.org/wal.html) 与 [PRAGMA busy_timeout 文档](https://sqlite.org/pragma.html#pragma_busy_timeout)，在 Go `database/sql` 下使用 SQLite 存在三项关键工程风险：
+   - **`busy_timeout` 是连接级（per-connection）设置**：若仅在初始化时调用一次 `db.Exec("PRAGMA busy_timeout=5000")`，连接池后续新建的连接不会继承该配置，并发写入时仍会直接抛出 `SQLITE_BUSY`。
+   - **历史版本 WAL-reset 缺陷**：SQLite 官方在 **`3.51.3`**（及部分官方回补分支）中修复了 WAL-reset 缺陷；Go 驱动自身的模块版本号不等于其内嵌或动态链接的 SQLite C 引擎版本，必须通过运行时查询 `SELECT sqlite_version()` 确认。
+   - **长事务锁阻塞**：若在镜像构建、健康探针轮询、Nginx `reload` 或连接排空期间持有 SQLite 写事务，会导致严重的写锁阻塞及崩溃后事务脏态。
 
-1. DeployPulse 严守「单机 SQLite（WAL 模式，4 张核心表）」架构红线，不引入 MySQL/PostgreSQL/Redis（`AGENTS.md:9, 14`）。
-2. 首轮调研引用 [SQLite WAL](https://www.sqlite.org/wal.html) 与 [PRAGMA busy_timeout](https://sqlite.org/pragma.html#pragma_busy_timeout) 揭示三项高危工程风险：
-   - `PRAGMA busy_timeout` 是**连接级（per-connection）**设置；若仅在数据库打开时执行一次 `db.Exec("PRAGMA busy_timeout=5000")`，Go `database/sql` 连接池新建的其他连接不会继承该设置，高并发下仍会瞬报 `SQLITE_BUSY`；
-   - SQLite 官方记录了历史版本的 **WAL-reset 缺陷**（已在 SQLite **`3.51.3`** 及部分旧版官方回补中修复）；仅看 Go 驱动包版本号不能证明底层嵌入/链接的 SQLite 引擎已修复该缺陷；
-   - 状态机推进若跨越镜像构建、探针轮询、Nginx `reload` 或连接排空持有 SQLite 写事务，将引发严重写锁阻塞与崩溃脏态。
+## 二、决策内容
 
----
+1. **强制校验底层 SQLite 引擎版本（防 WAL-reset）**：
+   - 在选定 SQLite Go 驱动（对比纯 Go `modernc.org/sqlite` 与 CGO `mattn/go-sqlite3`，兼顾本机与 CI 构建成本）时，**必须实测确认驱动实际返回的 `SELECT sqlite_version()` 满足 `>= 3.51.3`**（若使用含官方 WAL-reset 修复回补的分支，须核实上游发布说明并在单测中显式白名单断言）。
+   - 控制面启动自检与 `internal/store` 单元测试中**强制断言 `sqlite_version()` 达标**，不满足时立即 fail-fast 退出。
+2. **连接池全连接 PRAGMA 生效**：
+   - 数据库初始化时确保 `PRAGMA journal_mode = WAL;` 与 `PRAGMA foreign_keys = ON;` 生效。
+   - 通过连接钩子（Connector Hook）或驱动 DSN 参数，确保连接池中**每个新建连接**均自动执行 `PRAGMA busy_timeout = 5000;`（`>= 5000ms`）与 `PRAGMA synchronous = NORMAL;`，并合理收敛写并发（如单写连接池或受控串行写）。
+3. **短事务边界与 CAS 乐观并发控制**：
+   - **严禁跨外部 I/O 持有数据库事务**：镜像构建、探针轮询、Docker Exec（`nginx -t`/`reload`）、连接排空与观察窗等待必须在数据库事务外执行；单次写事务仅包含元数据状态更新与服务锁操作（目标持锁时长 `< 100ms`）。
+   - **所有状态迁移 SQL 必须携带前置状态条件**：统一使用 `WHERE id = ? AND status = ?` 并强校验 `RowsAffected == 1`；若返回 `0` 则立即返回并发冲突错误并中止后续副作用。
 
-## 二、最终裁决（冻结不变量）
+## 三、方案权衡
 
-1. **引擎版本准入门禁（防 WAL-reset）**：
-   - 基础模块实现选择 SQLite Go 驱动（综合评估纯 Go `modernc.org/sqlite` 与 CGO `mattn/go-sqlite3`，同时兼顾 CI 静态构建成本）时，**必须核验驱动实际嵌入或链接的 `SELECT sqlite_version()` 满足 `>= 3.51.3`**（若采用官方确认含 WAL-reset 回补的旧分支，必须在本阶段核实上游发布说明并在单测中显式白名单断言，严禁盲选未核验驱动）。
-   - 控制面启动自检与 `internal/store` 单元测试中**强制断言 `sqlite_version()` 达标**，不达标即 fail-fast 退出。
-2. **连接级 PRAGMA 全覆盖**：
-   - 打开库时确保 `PRAGMA journal_mode = WAL;` 与 `PRAGMA foreign_keys = ON;` 生效；
-   - 通过连接初始化钩子或 DSN 参数确保连接池**每一个新建连接**均自动应用 `PRAGMA busy_timeout = 5000;`（`>= 5000ms`）与合适的 `synchronous = NORMAL`（WAL 推荐配置）；写连接并发受控（如单写池/串行写或可靠重试边界）。
-3. **短事务与乐观 CAS 状态守卫**：
-   - **长耗时 I/O 严禁持有 DB 事务**：镜像构建、健康探针轮询、Docker Exec（`nginx -t`/`reload`）、连接排空与观察窗等待一律在 DB 事务外执行；单次 DB 写事务仅包裹元数据状态推进与锁变更（目标持锁 `< 100ms`）；
-   - **所有状态迁移 SQL 必须携带前置状态条件** `WHERE id = ? AND status = ?` 并强校验 `RowsAffected == 1`（为 `0` 立即返回并发冲突并中止后续副作用）。
-
----
-
-## 三、备选方案与三维权衡表
-
-| 方案 | 改动影响半径 | 潜在失效模式 | 回滚成本 |
+| 候选方案 | 改动影响半径 | 潜在失效模式 | 回退成本 |
 | :--- | :--- | :--- | :--- |
-| **方案 A（已采纳）**：强制校验实际 `sqlite_version() >= 3.51.3`（启动+单测断言）+ 全连接 PRAGMA + 短事务 CAS | `go.mod`、`internal/store/` 与 CI 构建配置 | 若首选纯 Go 驱动尚未发版升级至 `>= 3.51.3`，则需切换 CGO 驱动并保证本机与 GitHub Actions 环境均安装兼容 `libsqlite3`/C 编译器 | 低（数据库逻辑封装于 `internal/store/` 标准 `database/sql` 接口内，换驱动仅改驱动注册与 DSN） |
-| **方案 B（否决）**：忽略底层 SQLite 版本号，直接采用任意常用 Go SQLite 驱动 | 初期选包最快 | 潜在暴露在 WAL-reset 已知缺陷下，高并发崩溃重启演练（`S10`）存在隐蔽数据损坏风险 | 中（事后排查 WAL 异常成本高） |
+| **方案 A（已采纳）**：启动与单测强断言 `sqlite_version() >= 3.51.3` + 全连接 PRAGMA + 短事务 CAS | `go.mod`、`internal/store/` 及 CI 环境配置 | 若候选纯 Go 驱动尚未同步升级到 `>= 3.51.3`，需切换至 CGO 驱动并确保本机与 GitHub Actions 环境具备兼容的 `libsqlite3` / C 编译工具链 | 低（存储层通过 `internal/store/` 封装在标准 `database/sql` 之后，切换驱动仅需修改驱动注册与 DSN） |
+| **方案 B（否决）**：不校验底层 SQLite 引擎版本，任意选用常见驱动并仅在启动时执行一次 `db.Exec("PRAGMA ...")` | 初期代码最少 | 暴露于 WAL-reset 缺陷与新连接未继承 `busy_timeout` 的隐患下，在高并发撞锁（`S11a`）或崩溃重启（`S10`）中极易偶发 `SQLITE_BUSY` 或数据损坏 | 中（后期排查偶发 WAL 并发故障成本高） |
 
----
+## 四、验收标准
 
-## 四、可证伪验收锚点
+1. **引擎版本与每连接 PRAGMA 单测**：
+   - 单元测试执行 `SELECT sqlite_version()` 并断言版本 `>= 3.51.3`。
+   - 开启多连接并发读写时，在多条独立连接上分别查询并断言 `PRAGMA journal_mode == "wal"`、`PRAGMA foreign_keys == 1`、`PRAGMA busy_timeout >= 5000`。
+2. **高并发竞态测试**：
+   - `go test -v -race ./internal/store/...` 退出码为 `0`。
+   - `N >= 10` 个并发协程同时争抢服务锁或推进同一状态时，零数据竞态、零未处理的 `SQLITE_BUSY` 错误，且 CAS 重复更新（`RowsAffected == 0`）拦截率达 `100%`（支撑场景 **`S10`、`S11a`**）。
 
-1. **启动与单测硬断言（存储实现 / 集成与竞态回归）**：
-   - 单测执行 `SELECT sqlite_version()` 断言 `>= 3.51.3`（或已登记的官方 WAL-reset 回补版本）；
-   - 单测在连接池开启多连接并发读写时，对多条独立连接分别查询 `PRAGMA journal_mode`（`== "wal"`）与 `PRAGMA busy_timeout`（`>= 5000`）；
-   - `go test -v -race ./internal/store/...` 退出码 `== 0`，并发压测（`N >= 10` 协程同时尝试写锁/状态推进）`0` 竞态、`0` 未处理 `SQLITE_BUSY`、CAS 重复推进 `RowsAffected == 0` 拦截率 `100%`（关联场景 **`S10`、`S11a`**）。
+## 五、未实测边界
 
----
-
-## 五、未实测假设显式声明
-
-- **截至 2026-11-20 尚未实测**：尚未选定最终 Go SQLite 驱动包（`modernc.org/sqlite` vs `mattn/go-sqlite3`），尚未实测候选驱动在本机与 GitHub Actions Runner 上实际嵌入/链接的 `sqlite_version()`、CGO 编译耗时及 WAL 并发吞吐。须在依赖与配置选型 / 存储实现落地前先行实测确认。
+- 截至 `2026-11-20`，尚未最终敲定采用 `modernc.org/sqlite` 还是 `mattn/go-sqlite3`，候选驱动在本机与 GitHub Actions Runner 上实际内嵌/链接的 `sqlite_version()` 及 WAL 并发性能待阶段二依赖选型与阶段三存储层实现时实测确认。

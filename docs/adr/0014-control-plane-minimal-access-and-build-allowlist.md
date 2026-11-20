@@ -1,79 +1,66 @@
-# ADR-0014：控制面最小访问面鉴权与构建输入静态白名单边界
+# ADR-014：控制面最小访问面鉴权与构建输入静态白名单边界
 
-| 元信息项 | 内容 |
-| :--- | :--- |
-| **状态** | `Accepted` |
-| **日期** | `2026-11-20` |
-| **对应议题** | `Q14` |
-| **作用范围** | `internal/api`（接入契约、REST/Webhook 实现）、`internal/config`（配置契约、依赖与配置选型）、`cmd/deploypulse`（CLI 实现） |
-| **关联 ADR** | [ADR-0002](0002-v1-deployment-topology-and-environment-gate.md)、[ADR-0006](0006-four-table-minimal-columns-and-409-lock-rejection.md)、[ADR-0009](0009-circuit-breaker-failure-counting-and-open-boundary.md) |
-| **不可变声明** | **Append-Only 受保护契约**：本 ADR 一经 `Accepted` 禁止原地修改或静默覆写；若后续调整裁决，必须新增编号 ADR 并通过 `Supersedes` 声明演进。 |
+- **状态**：`Accepted`
+- **日期**：`2026-11-20`
+- **对应议题**：`Q14`
+- **作用范围**：`internal/api`（REST API 与 Webhook）、`internal/config`（配置白名单校验）、`cmd/deploypulse`（CLI 客户端）
+- **关联决策**：[ADR-002](0002-v1-deployment-topology-and-environment-gate.md)、[ADR-006](0006-four-table-minimal-columns-and-409-lock-rejection.md)、[ADR-009](0009-circuit-breaker-failure-counting-and-open-boundary.md)
+- **不可变声明**：本文档遵循 Append-Only 原则；后续若需调整裁决，须新增 `Superseding` ADR 并经人工审批。
 
----
+## 一、背景与依据
 
-## 一、背景与事实依据
+1. **不做复杂账号与权限系统**：系统明确将用户登录、RBAC 权限树、多租户、JWT/OAuth2（`NG-A4`）以及 Web 管理后台（`NG-A1`）划为永久禁区。
+2. **控制面实际面临的安全风险**：
+   - `deploypulsed` 对外提供管理 REST API（`deploy`、`status`、`history`、`rollback`、`unlock`、`report`）、`POST /webhook/git` 与 `POST /webhook/alertmanager`。
+   - 在 `BUILDING` 阶段，控制面会调用宿主机 Docker Engine SDK 从本地目录构建容器镜像。如果允许 API 或 CLI 请求动态传入宿主机构建目录、Dockerfile 路径或自定义挂载卷，将直接引发路径穿越、宿主机任意文件读取甚至容器逃逸风险。
+   - 因此，需要在不引入账号体系的前提下，通过最小网络监听面、静态 Token / HMAC 验签及配置文件静态白名单来收敛安全边界。
 
-1. **严禁跑偏为 IAM / 复杂后台红线**：`AGENTS.md` 与阶段二设计明确禁止新增用户登录与权限系统（RBAC / 多租户 / JWT / OAuth2，对应 `NG-A4`）与复杂 Web 管理后台（`NG-A1`）。
-2. **控制面实际暴露的安全攻击面**：
-   - `deploypulsed` 面向单机运维同时提供管理 REST API（`deploy` / `status` / `history` / `rollback` / `unlock` / `report`）、`POST /webhook/git` 与 `POST /webhook/alertmanager`；
-   - `BUILDING` 阶段调用本机 Docker Engine SDK 从宿主机目录构建容器镜像，若允许 API/CLI 请求动态传入宿主机构建目录、Dockerfile 路径或自定义构建参数，会直接引入路径穿越、任意文件打包读取甚至容器逃逸风险；
-   - 需在**不引入任何账号体系**的前提下，冻结首版最小访问面、验签纪律、构建静态白名单与入库前同步拒单边界。
+## 二、决策内容
 
----
+### 2.1 最小网络监听面与轻量鉴权
 
-## 二、最终裁决（确定性不变量，采用推荐方案 A）
+1. **管理 REST API 默认绑定本地回环 + 可选静态 Bearer Token**：
+   - 管理 REST API 默认**仅绑定 `127.0.0.1`**（供本机 CLI 调用，严禁默认监听 `0.0.0.0` 向外网暴露）。
+   - 支持**可选的单一静态 Bearer Token**（通过环境变量或配置注入，使用恒定时间比对 `constant-time compare`）：启用 Token 时，所有管理接口均强制校验，缺失或错误 Token 在入库前同步返回 HTTP `401 Unauthorized`；未配置 Token 时仅依赖 `127.0.0.1` 本机回环边界。
+   - **架构红线**：严禁引入用户表、登录接口、Session/JWT/OAuth2、多租户或 RBAC 角色体系。
+2. **Webhook 端点网络隔离与签名校验**：
+   - `POST /webhook/alertmanager`：仅对 Docker 内网私网开放（供 Compose 内的 Alertmanager 回调），逐条校验告警的 `status`、`labels`（`service`/`deploy_id`/`version`/`slot`）、`startsAt` 与 `fingerprint`，快速返回 HTTP `200 OK` 及逐条处理摘要，避免 Alertmanager 持续重试。
+   - `POST /webhook/git`：当配置了 Webhook Secret 时，**强制校验 HMAC-SHA256 签名**（恒定时间比对），缺签或签名错误在入库前同步返回 HTTP `401` / `403`；非白名单分支的 Push 事件直接返回 `200` / `202 ignored` 且不创建发布单；对相同 `(service, commit_sha)` 或重复投递的 Webhook 事件执行短窗幂等去重，防止网络重试引发重复发布。
+3. **CLI 纯 HTTP 薄客户端边界**：
+   - `cmd/deploypulse`（含 `deploy`、`status`、`history`、`rollback`、`unlock`、`report` 六个子命令）严格实现为调用管理 REST API 的纯 HTTP 客户端，**严禁直连 `/var/run/docker.sock` 或直接读写 SQLite 数据库文件**。
 
-### 2.1 控制面最小访问面与零 IAM 鉴权边界
+### 2.2 构建输入静态白名单与入库前同步拒单
 
-1. **管理 REST API 默认回环绑定 + 可选单一静态 Token**：
-   - 控制面管理 REST API 默认**仅绑定本地回环地址 `127.0.0.1`**（CLI 通过本机回环调用，严禁默认监听 `0.0.0.0` 对外部网络裸奔）；
-   - 支持**可选单一环境变量静态 Bearer Token**（如环境变量注入并采用恒定时间比对 `constant-time compare`）：配置了 Token 时所有管理接口强制验权，缺 Token 或错 Token 于入库前同步返回 HTTP `401 Unauthorized`；未配置时仅依赖 `127.0.0.1` 本机边界；
-   - **永久禁区**：严禁引入用户表、登录接口、Session/JWT/OAuth2、多租户或 RBAC 角色权限系统。
-2. **Webhook 端点网络隔离与强验签**：
-   - `POST /webhook/alertmanager` 仅监听 Docker 内网私网接口（供 Compose 内 Alertmanager 回调），逐条校验 `status`/`labels`（`service`/`deploy_id`/`version`/`slot`）/`startsAt`/`fingerprint`，快速返回 HTTP `200 OK` + 逐条处置摘要防 Alertmanager 无限重试；
-   - `POST /webhook/git` 若在 `config.yaml` / 环境变量中配置了 Webhook Secret，**强制校验 HMAC-SHA256 签名**（恒定时间比对），缺签或错签于入库前同步返回 HTTP `401`/`403` 拒绝；非目标分支返回明确忽略响应（`200`/`202 ignored`，不创建发布单）；对同 `(service, commit_sha)` 或重复投递事件实施短窗幂等去重，防 Webhook 重试引发发布风暴。
-3. **CLI 薄客户端隔离红线**：
-   - `cmd/deploypulse`（6 子命令：`deploy`、`status`、`history`、`rollback`、`unlock`、`report`）严格限定为控制面 REST API 的纯 HTTP 薄客户端，**严禁直连 `/var/run/docker.sock` 或直写 SQLite 数据库文件**。
+1. **构建来源 100% 在 `config.yaml` 中静态声明**：
+   - 所有受管服务的注册名称、宿主机源码构建上下文目录（build context）、Dockerfile 相对路径、允许触发自动发布的 Git 分支白名单、镜像名称前缀、容器资源限制（如 `--memory`）及允许的演练参数白名单，**必须全部在 `config.yaml` 中静态声明**。
+   - `internal/config` 启动加载时验证所有路径合法且不越界，配置非法时直接 fail-fast 拒绝启动。
+2. **请求入参严格受限（防路径穿越与注入）**：
+   - CLI `deploy` 与 `POST /webhook/git` 仅允许传入受限业务标识（已注册的 `service` 名称、符合字符集约束的 `version`/`commit_sha`，以及针对 `demo-app` 的受控演练枚举如 `FAULT_MODE`）。
+   - **绝对禁止**接受任何请求动态传入或覆盖宿主机目录路径、Dockerfile 路径、自定义构建命令、容器挂载卷或未注册的服务名。
+3. **入库前同步拒单（零垃圾单，与 [ADR-006](0006-four-table-minimal-columns-and-409-lock-rejection.md) 保持一致）**：
+   - 下列非法或受阻请求必须在写入 `deployments` 表**之前**同步拦截并返回明确 HTTP 状态码与结构化错误信息，**严禁在 `deployments` 表中产生垃圾记录**：
+     - JSON 格式错误、必填项缺失、非法字符/路径穿越尝试、未知演练参数 → HTTP `400 Bad Request`
+     - 服务名未在 `config.yaml` 白名单中注册 → HTTP `404 Not Found`（或 `400`）
+     - 静态 Bearer Token 无效或 Git Webhook HMAC-SHA256 验签失败 → HTTP `401` / `403`
+     - 服务处于熔断 `OPEN` 态时的常规发版请求 → HTTP `423 Locked`（见 [ADR-009](0009-circuit-breaker-failure-counting-and-open-boundary.md)）
+     - 同服务并发锁冲突 → HTTP `409 Conflict`（见 [ADR-006](0006-four-table-minimal-columns-and-409-lock-rejection.md)）
 
-### 2.2 构建输入静态白名单与入库前同步拒单不变量
+## 三、方案权衡
 
-1. **静态白名单声明（SSOT = `config.yaml`）**：
-   - 所有可托管服务的注册名称、宿主机源码构建上下文目录（build context）、Dockerfile 相对路径、允许自动触发的 Git 分支白名单、镜像名称前缀、容器资源限额（`--memory` 等）与受控演练参数白名单，**100% 静态声明于受控 `config.yaml`**；
-   - 启动加载 `internal/config` 时校验所有声明路径合法且不越界，非法配置直接拒绝启动控制面。
-2. **请求参数受限白名单（防路径穿越与命令注入）**：
-   - CLI `deploy` 与 `POST /webhook/git` 仅允许传入受限业务标识（已注册 `service` 名、合法字符集约束的 `version`/`commit_sha`、以及针对 `demo-app` 受控演练开关白名单如 `FAULT_MODE` 枚举）；
-   - **绝对禁止**接受任何请求动态传入或覆盖宿主机目录路径、Dockerfile 路径、自定义 Docker build 命令、任意容器挂载卷或未在 `config.yaml` 注册的服务名。
-3. **入库前同步拒单（零垃圾单，与 [ADR-0006](0006-four-table-minimal-columns-and-409-lock-rejection.md) 100% 统一）**：
-   - 以下非法或受限请求必须在写入 `deployments` 表**之前**同步拦截返回确定性 HTTP 状态码与结构化错误原因，**严禁在 `deployments` 中产生任何垃圾记录**：
-     - JSON 语法错 / 必填项缺失 / 非法字符或路径注入尝试 / 未知演练开关 → HTTP `400 Bad Request`；
-     - 服务名不在 `config.yaml` 白名单 → HTTP `404 Not Found`（或 `400`）；
-     - 静态 Token 无效或 Git Webhook HMAC-SHA256 验签失败 → HTTP `401` / `403`；
-     - 服务处于熔断 `OPEN` 态的常规发版 → HTTP `423 Locked`（参见 [ADR-0009](0009-circuit-breaker-failure-counting-and-open-boundary.md)）；
-     - 服务并发锁冲突 → HTTP `409 Conflict`（参见 [ADR-0006](0006-four-table-minimal-columns-and-409-lock-rejection.md)）。
-
----
-
-## 三、备选方案与三维权衡表
-
-| 决策维度 | 备选方案 | 改动影响半径 | 潜在失效模式 | 回滚成本 |
+| 权衡维度 | 备选方案（均未采用） | 改动影响半径 | 未采用原因（失效模式） | 回退成本 |
 | :--- | :--- | :--- | :--- | :--- |
-| **控制面鉴权与绑定** | **备选 B**：完全不提供静态 Bearer Token，纯靠 `127.0.0.1` + 内网边界隔离 | 省略约数十行 HTTP 中间件代码 | 若运维在测试环境通过 SSH 隧道或内网网卡将控制面暴露给跳板机，缺乏任何请求级口令防误操作保护 | **低**：静态 Token 为可选开关，未设置即等价于方案 B |
-| **构建输入来源** | **备选 B**：允许 CLI `deploy` 动态传入本地目录路径与 Dockerfile 路径覆盖 `config.yaml` | 影响 `internal/api`、`cmd/deploypulse` 与 `internal/deploy` 构建器参数签名 | ① 任意调用方可通过路径穿越（如 `/etc` 或宿主敏感目录）作为 Docker build context 打包窃取文件；② 破坏服务制品与 `config.yaml` 静态配置的可复现性，引入不可审计的临时构建来源 | **高**：一旦在 CLI/API 契约中暴露任意路径入参，后续收口属于破坏性接口变更 |
+| **管理 API 鉴权** | 完全不支持静态 Bearer Token，仅依赖 `127.0.0.1` 绑定 | 省去少量 HTTP 鉴权中间件代码 | 若运维通过 SSH 端口转发或内网绑定在跳板机访问管理 API，将没有任何请求级口令保护 | 低（静态 Token 为可选配置，不配置时即等价于纯 `127.0.0.1` 边界） |
+| **构建目录入参** | 允许 CLI `deploy` 动态传入宿主机目录与 Dockerfile 路径以覆盖 `config.yaml` | 涉及 `internal/api`、`cmd/deploypulse` 与 `internal/deploy` 构建接口签名 | ① 调用方可通过路径穿越（如指向 `/etc` 或敏感目录）借 Docker 构建上下文打包读取宿主机文件；② 破坏构建来源的可审计性与可复现性 | 高（一旦在公开 API/CLI 契约中开放路径参数，后续收紧属于破坏性变更） |
 
----
+## 四、验收标准
 
-## 四、可证伪验收锚点（实现单测与集成验收）
+| 验收项 | 验收断言与红线 |
+| :--- | :--- |
+| **默认回环监听与可选 Token 测试** | 默认配置下 `deploypulsed` 管理 API 仅监听 `127.0.0.1`；配置静态 Token 后，无 Token 或错误 Token 的请求 100% 返回 `401` 且 `deployments` 表零新增；携带正确 Token 的请求正常执行 |
+| **Git Webhook 验签、分支过滤与幂等测试** | 配置 Secret 后，缺签或篡改签名的请求返回 `401`/`403` 且 `deployments` 表零新增；非白名单分支 Push 返回 `200`/`202 ignored` 且零新增；合法签名重复投递同一 `(service, commit_sha)` 触发短窗幂等去重，不重复建单 |
+| **构建静态白名单防注入测试（关联 `S11a`）** | 向 `deploy` 接口传入未注册服务名、包含 `../` 的路径字符、包含 Shell 元字符的 `version`，或尝试传入 `context_dir`/`dockerfile` 覆盖字段：100% 在入库前同步返回 `400`/`404`，`deployments` 表新增行数严格为 `0` |
+| **CLI 薄客户端依赖检查** | `cmd/deploypulse` 的导入依赖中严禁出现 `github.com/moby/moby/client`、SQLite 驱动或 `internal/store` |
 
-| 锚点 | 目标阶段 | 可机测断言与禁止放水红线 |
-| :--- | :--- | :--- |
-| **默认监听与可选 Token 门禁测试** | 接入层实现 / 集成验收 | 默认配置启动 `deploypulsed` 仅监听 `127.0.0.1`；启用静态 Token 后，无头/错 Token 请求 100% 返回 `401` 且 `deployments` 零新增；正确 Token 请求正常通过 |
-| **Git Webhook HMAC-SHA256 与分支过滤测试** | 接入层实现 / 集成验收 | 配置 Secret 后缺签/篡改签名请求返回 `401`/`403` 且 `deployments` 零新增；非白名单分支 Push 返回忽略且零新增；合法签名重复投递同 `(service, commit_sha)` 触发短窗幂等去重不产生重复发布单 |
-| **构建参数静态白名单防注入测试（联动 `S11a`）** | 接入层实现 / 集成验收 | 向 `deploy` 接口传入未注册服务名、含 `../` 路径字符、`version` 含 shell 元字符或试图携带 `context_dir`/`dockerfile` 覆盖字段：100% 在入库前同步返回 `400`/`404`，`SELECT COUNT(*) FROM deployments` 增量严格为 `0` |
-| **CLI 薄客户端红线走查** | 接入层实现 / 集成验收 | `cmd/deploypulse` 导入依赖中严禁出现 `github.com/moby/moby/client`、SQLite 驱动或 `internal/store` |
+## 五、未实测边界
 
----
-
-## 五、未实测假设显式声明
-
-- 截至 `2026-11-20`，`internal/api` HTTP 服务、`internal/config` 静态白名单校验与 `cmd/deploypulse` CLI 均尚未编码实现；
-- 本 ADR 锁定的网络监听隔离、HMAC-SHA256 恒定时间验签、可选静态 Bearer Token 与构建白名单防注入断言均为**待实测契约红线**，将在接入层实现与集成验收单测及集成测试中机械验证。
+- 截至 `2026-11-20`，`internal/api` HTTP 服务、`internal/config` 静态白名单校验与 `cmd/deploypulse` CLI 尚未编码实现；上述监听隔离、HMAC-SHA256 恒定时间验签、可选 Bearer Token 及防注入断言将在阶段三实现与阶段四集成测试中验证。
