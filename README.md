@@ -1,58 +1,67 @@
 # DeployPulse
 
-面向非 Kubernetes 单机 / 轻量容器托管场景的容器化服务自动发布、可观测留证与回滚平台。
+面向非 Kubernetes 单机 / 轻量容器托管场景（中小企业、边缘节点、测试预发环境）的容器化服务自动化发布、可观测留证与防雪崩回滚平台。
 
-**当前状态：完成首轮技术调研与本地仓库初始化，尚未实现可运行的发布平台。**
-DP-P0 的工具检查尚缺 `strace`、`tcpdump`；DP-P1 仅完成目录与 README 骨架准备，完整契约尚未验收。
+> **当前状态**：已完成首轮技术调研、P0 基础环境部分核验与仓库目录骨架创建（`DP-1.1`），**尚未实现可运行的发布控制面或业务代码**。`DP-P0` 尚缺 `strace` / `tcpdump`，`DP-P1` 契约待固化。
 
-## 项目范围
+## 核心能力与边界
 
-核心栈：Go、官方 Docker Engine SDK、Nginx、SQLite、Prometheus、Alertmanager、Grafana，以及用于验收的 Python / Bash 和 GitHub Actions。
+- **技术栈**：Go / 官方 Docker Engine SDK / Nginx / SQLite / Prometheus + Alertmanager + Grafana / Python & Bash / GitHub Actions
+- **发布控制面与无损切流**：CLI / Git Webhook 触发发布，多阶段镜像构建与 SHA-256 校验，7 态状态机、服务级互斥锁与重启态收敛；健康探针预检、Nginx 完整候选配置校验、原子替换、平滑 `reload` 与旧容器连接排空下线。
+- **可观测留证与防雪崩回滚**：宿主机 / 容器体征与业务 5xx / P99 指标采集；观察窗内环形滚动采样（`/proc`、FD、cgroup、socket），结合 Alertmanager Webhook 与 Docker OOM/Die 事件生成 JSON + Markdown 留证报告；具备滞后告警过滤、冷却窗口、连续失败熔断锁定（`OPEN`）与人工解锁机制。
+- **明确不做**：复杂 Web 管理后台、多机分布式调度、MySQL / Redis / Kafka、用户登录与权限系统。
 
-- CLI / Git Webhook 触发发布，七态状态机与服务级互斥，异常重启自动收敛。
-- 真实镜像构建、SHA-256 校验、探针预检、蓝绿切流与连接排空。
-- 观察窗提前滚动采样，结合告警、Docker OOM 事件与容器退出状态形成故障证据。
-- 冷却窗口、连续失败熔断、人工解锁与可审计的回滚发布单。
+## 7 态发布状态机
 
-范围排除：复杂 Web 管理后台、多机调度、MySQL / Redis / Kafka、登录与权限系统。
-
-## 文档入口
-
-- [开发指导与执行清单](docs/development-guide.md)：原始架构契约的仓库内同步副本。
-- [本轮进度](docs/progress.md)：完成项、阻塞项和下一步。
-- [技术调研](docs/research/2026-11-19-feasibility.md)：官方资料、实现风险与待固化问题。
-- [环境核验](docs/verification/2026-11-19-p0.md)：实际工具版本、Docker 与内存限制测试结果。
-
-## 目录
-
-```text
-cmd/deploypulsed/        控制面守护进程
-cmd/deploypulse/         CLI
-internal/config/        配置
-internal/store/         SQLite
-internal/docker/        真实 Docker SDK 封装
-internal/deploy/        状态机、锁、健康预检、重启收敛
-internal/nginx/         配置校验、原子替换、重载、排空
-internal/observability/ 指标、环形采样、留证
-internal/rollback/      异常监听、冷却、熔断
-internal/api/           REST 与 Webhook
-demo-app/               四类可控故障标靶
-deploy/                 Compose 与观测栈配置
-scripts/                后续压测与故障演练脚本
-.github/workflows/      后续 CI
-docs/                   契约、调研与验收证据
+```mermaid
+stateDiagram-v2
+    [*] --> PENDING
+    PENDING --> BUILDING: 获取服务互斥锁
+    BUILDING --> PRECHECKING: 镜像构建与 SHA-256 校验通过
+    PRECHECKING --> SWITCHING: 新槽位启动且探针预检通过
+    SWITCHING --> OBSERVING: Nginx 校验重载 + 旧容器排空完成
+    OBSERVING --> SUCCEEDED: 观察窗结束无异常
+    PENDING --> FAILED: 锁冲突/参数错误/重启中断
+    BUILDING --> FAILED: 构建或指纹校验失败/重启中断
+    PRECHECKING --> FAILED: 探针失败/重启中断(清理新槽位)
+    SWITCHING --> FAILED: 切流失败(保底维持旧槽位)
+    OBSERVING --> FAILED: 告警或 OOM 触发(生成留证并自动回滚)
+    SUCCEEDED --> [*]
+    FAILED --> [*]
 ```
 
-上述代码目录当前使用 `.gitkeep` 保留。`go.mod`、`Makefile`、Dockerfile、Compose 和 CI 工作流将在对应阶段实现；此时没有构建、启动或一键演练命令。
+> 回滚动作创建独立发布单（`trigger_type = auto_rollback | manual_rollback`，通过 `rollback_of` 指向原异常单），原异常单进入 `FAILED` 并关联故障留证报告。
 
-## 已取得的实测证据
+## 目录规划
 
-2026-11-19，在真实本地 Docker Daemon 上验证：
+```text
+DeployPulse/
+├── cmd/
+│   ├── deploypulsed/         # 控制面守护进程（API/Webhook + 状态机 + 采集 + 自动回滚）
+│   └── deploypulse/          # CLI 客户端（deploy/status/history/rollback/unlock/report）
+├── internal/
+│   ├── config/               # 配置加载与校验
+│   ├── store/                # SQLite 存储层（WAL 模式、迁移与 4 表 DAO）
+│   ├── docker/               # Docker Engine SDK 真实封装
+│   ├── deploy/               # 7 态状态机、服务互斥锁、重启收敛、蓝绿切流、健康探针
+│   ├── nginx/                # upstream 渲染、配置校验、原子替换、reload 与连接排空
+│   ├── observability/        # /metrics 采集、观察窗环形采样器、留证报告生成
+│   ├── rollback/             # Alertmanager Webhook & Docker OOM 监听、冷却与熔断
+│   └── api/                  # REST API 与 Git Webhook
+├── demo-app/                 # 可控 4 故障标靶服务与多阶段瘦身 Dockerfile
+├── deploy/                   # Docker Compose（Nginx、Prometheus、Alertmanager、Grafana）
+├── scripts/                  # 零 502 压测与 6 场景端到端故障演练脚本
+├── docs/                     # 开发指导、契约、调研与实测记录
+└── .github/workflows/        # CI 流水线（待 DP-P7 实现）
+```
 
-- 最小 BusyBox 容器启动、执行、销毁成功。
-- `memory.max=33554432`、`memory.swap.max=0`；受限内存分配触发 `OOMKilled=true`、退出码 `137`。
-- 测试容器已删除；拉取的 `busybox:1.37.0` 镜像保留在本地缓存。
+> 当前代码与配置目录仅以 `.gitkeep` 占位，`go.mod`、`Makefile`、Dockerfile、Compose 与 CI 将按阶段逐步落地。
 
-这些结果只证明开发环境的容器运行与内存限制能力。零 502 切流、平台自动回滚、环形留证、镜像瘦身和 GitHub Actions 均尚未验证。
+## 项目文档与当前进度
 
-计划远端为 `github.com/moshe-233/DeployPulse`。本轮建立本地独立 Git 仓库，公开推送属于 DP-P7。
+- [开发指导与执行清单](docs/development-guide.md)：架构契约、工程红线、`DP-P0`～`DP-P7` 分阶段进度清单、首轮调研结论与环境实测记录。
+- [协作约束](AGENTS.md)：面向研发与自动化协作的核心契约及验收纪律。
+
+**已验证前提（2026-11-19）**：本机 Docker Daemon（29.9.3 / cgroup v2）连通正常，32 MiB 禁 Swap 容器可复现真实 `OOMKilled=true`（退出码 `137`）。该结果仅验证宿主机容器资源限制能力；零 502 切流、环形 OOM 留证、自动回滚、镜像瘦身与 CI 均待对应阶段实现后实测。
+
+计划公开仓库：`github.com/moshe-233/DeployPulse`（当前仅本地初始化，推送属于 `DP-P7`）。
