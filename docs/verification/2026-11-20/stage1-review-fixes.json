@@ -1,0 +1,143 @@
+{
+  "recorded_at": "2026-11-20T13:01:32.888965+00:00",
+  "scope": "SDLC stage-one document and Git hook review fixes only; no phase-two product implementation",
+  "base_commit": "a37c2507597db52a91cb77fbcca85dbed3e360be",
+  "adr_016_status": "Proposed; pending human adoption",
+  "baseline_hook_sha256": "864e7a7d05fcd4753973636d9e303a34eaeaf3229e229073f356428aaa443889",
+  "fixed_hook_sha256": "4ac5549e4107a78d32e59fb3c288fda9c6a644dfe9eec9b0c7b6e1e2bd7575b5",
+  "regression_test_sha256": "2929f72d3b1b3d0c759a2dcfe81ff32e7f605dc412091a2f6f1ece0acee3864a",
+  "baseline_with_final_tests": {
+    "argv": [
+      "python3",
+      "/tmp/deploypulse-baseline-hook-jsscji6m/tests/test_pre_commit.py",
+      "-v"
+    ],
+    "exit_code": 1,
+    "stdout": "",
+    "stderr": "test_ai_branch_with_same_named_tag_still_blocked (__main__.PreCommitTests.test_ai_branch_with_same_named_tag_still_blocked) ... FAIL\ntest_ai_new_evidence_blocked (__main__.PreCommitTests.test_ai_new_evidence_blocked) ... ok\ntest_ai_newline_protected_path_blocked (__main__.PreCommitTests.test_ai_newline_protected_path_blocked) ... FAIL\ntest_ai_normal_source_change_allowed (__main__.PreCommitTests.test_ai_normal_source_change_allowed) ... ok\ntest_ai_protected_edit_blocked (__main__.PreCommitTests.test_ai_protected_edit_blocked) ... ok\ntest_ai_protected_rename_out_blocked (__main__.PreCommitTests.test_ai_protected_rename_out_blocked) ... FAIL\ntest_ai_rename_into_protected_path_blocked (__main__.PreCommitTests.test_ai_rename_into_protected_path_blocked) ... ok\ntest_ai_similarly_named_file_allowed (__main__.PreCommitTests.test_ai_similarly_named_file_allowed) ... FAIL\ntest_ai_unicode_protected_path_blocked (__main__.PreCommitTests.test_ai_unicode_protected_path_blocked) ... FAIL\ntest_corrupt_index_fails_closed (__main__.PreCommitTests.test_corrupt_index_fails_closed) ... FAIL\ntest_detached_evidence_edit_blocked (__main__.PreCommitTests.test_detached_evidence_edit_blocked) ... ok\ntest_main_control_edit_allowed (__main__.PreCommitTests.test_main_control_edit_allowed) ... ok\ntest_main_evidence_delete_blocked (__main__.PreCommitTests.test_main_evidence_delete_blocked) ... ok\ntest_main_evidence_edit_blocked (__main__.PreCommitTests.test_main_evidence_edit_blocked) ... ok\ntest_main_evidence_rename_out_blocked (__main__.PreCommitTests.test_main_evidence_rename_out_blocked) ... ok\ntest_main_evidence_type_change_blocked (__main__.PreCommitTests.test_main_evidence_type_change_blocked) ... FAIL\ntest_main_new_evidence_allowed (__main__.PreCommitTests.test_main_new_evidence_allowed) ... ok\ntest_unstaged_protected_edit_is_not_committed (__main__.PreCommitTests.test_unstaged_protected_edit_is_not_committed) ... ok\n\n======================================================================\nFAIL: test_ai_branch_with_same_named_tag_still_blocked (__main__.PreCommitTests.test_ai_branch_with_same_named_tag_still_blocked)\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"/tmp/deploypulse-baseline-hook-jsscji6m/tests/test_pre_commit.py\", line 71, in test_ai_branch_with_same_named_tag_still_blocked\n    self.commit(blocked=True)\n    ~~~~~~~~~~~^^^^^^^^^^^^^^\n  File \"/tmp/deploypulse-baseline-hook-jsscji6m/tests/test_pre_commit.py\", line 56, in commit\n    self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)\n    ~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nAssertionError: 0 == 0 : \n\n======================================================================\nFAIL: test_ai_newline_protected_path_blocked (__main__.PreCommitTests.test_ai_newline_protected_path_blocked)\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"/tmp/deploypulse-baseline-hook-jsscji6m/tests/test_pre_commit.py\", line 92, in test_ai_newline_protected_path_blocked\n    self.commit(blocked=True)\n    ~~~~~~~~~~~^^^^^^^^^^^^^^\n  File \"/tmp/deploypulse-baseline-hook-jsscji6m/tests/test_pre_commit.py\", line 56, in commit\n    self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)\n    ~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nAssertionError: 0 == 0 : \n\n======================================================================\nFAIL: test_ai_protected_rename_out_blocked (__main__.PreCommitTests.test_ai_protected_rename_out_blocked)\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"/tmp/deploypulse-baseline-hook-jsscji6m/tests/test_pre_commit.py\", line 76, in test_ai_protected_rename_out_blocked\n    self.commit(blocked=True)\n    ~~~~~~~~~~~^^^^^^^^^^^^^^\n  File \"/tmp/deploypulse-baseline-hook-jsscji6m/tests/test_pre_commit.py\", line 56, in commit\n    self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)\n    ~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nAssertionError: 0 == 0 : \n\n======================================================================\nFAIL: test_ai_similarly_named_file_allowed (__main__.PreCommitTests.test_ai_similarly_named_file_allowed)\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"/tmp/deploypulse-baseline-hook-jsscji6m/tests/test_pre_commit.py\", line 107, in test_ai_similarly_named_file_allowed\n    self.commit(blocked=False)\n    ~~~~~~~~~~~^^^^^^^^^^^^^^^\n  File \"/tmp/deploypulse-baseline-hook-jsscji6m/tests/test_pre_commit.py\", line 60, in commit\n    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)\n    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nAssertionError: 1 != 0 : [BLOCKED] Protected control-plane/evidence path modified on branch 'ai/review-test':\nAGENTS.md.example\nRevert these staged changes or request human approval on main.\n\n\n======================================================================\nFAIL: test_ai_unicode_protected_path_blocked (__main__.PreCommitTests.test_ai_unicode_protected_path_blocked)\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"/tmp/deploypulse-baseline-hook-jsscji6m/tests/test_pre_commit.py\", line 87, in test_ai_unicode_protected_path_blocked\n    self.commit(blocked=True)\n    ~~~~~~~~~~~^^^^^^^^^^^^^^\n  File \"/tmp/deploypulse-baseline-hook-jsscji6m/tests/test_pre_commit.py\", line 56, in commit\n    self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)\n    ~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nAssertionError: 0 == 0 : \n\n======================================================================\nFAIL: test_corrupt_index_fails_closed (__main__.PreCommitTests.test_corrupt_index_fails_closed)\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"/tmp/deploypulse-baseline-hook-jsscji6m/tests/test_pre_commit.py\", line 155, in test_corrupt_index_fails_closed\n    self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)\n    ~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nAssertionError: 0 == 0 : fatal: .git/index: index file smaller than expected\nfatal: .git/index: index file smaller than expected\n\n\n======================================================================\nFAIL: test_main_evidence_type_change_blocked (__main__.PreCommitTests.test_main_evidence_type_change_blocked)\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"/tmp/deploypulse-baseline-hook-jsscji6m/tests/test_pre_commit.py\", line 133, in test_main_evidence_type_change_blocked\n    self.commit(blocked=True)\n    ~~~~~~~~~~~^^^^^^^^^^^^^^\n  File \"/tmp/deploypulse-baseline-hook-jsscji6m/tests/test_pre_commit.py\", line 56, in commit\n    self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)\n    ~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nAssertionError: 0 == 0 : \n\n----------------------------------------------------------------------\nRan 18 tests in 0.539s\n\nFAILED (failures=7)\n"
+  },
+  "fixed_hook_tests": {
+    "argv": [
+      "python3",
+      ".githooks/tests/test_pre_commit.py",
+      "-v"
+    ],
+    "exit_code": 0,
+    "stdout": "",
+    "stderr": "test_ai_branch_with_same_named_tag_still_blocked (__main__.PreCommitTests.test_ai_branch_with_same_named_tag_still_blocked) ... ok\ntest_ai_new_evidence_blocked (__main__.PreCommitTests.test_ai_new_evidence_blocked) ... ok\ntest_ai_newline_protected_path_blocked (__main__.PreCommitTests.test_ai_newline_protected_path_blocked) ... ok\ntest_ai_normal_source_change_allowed (__main__.PreCommitTests.test_ai_normal_source_change_allowed) ... ok\ntest_ai_protected_edit_blocked (__main__.PreCommitTests.test_ai_protected_edit_blocked) ... ok\ntest_ai_protected_rename_out_blocked (__main__.PreCommitTests.test_ai_protected_rename_out_blocked) ... ok\ntest_ai_rename_into_protected_path_blocked (__main__.PreCommitTests.test_ai_rename_into_protected_path_blocked) ... ok\ntest_ai_similarly_named_file_allowed (__main__.PreCommitTests.test_ai_similarly_named_file_allowed) ... ok\ntest_ai_unicode_protected_path_blocked (__main__.PreCommitTests.test_ai_unicode_protected_path_blocked) ... ok\ntest_corrupt_index_fails_closed (__main__.PreCommitTests.test_corrupt_index_fails_closed) ... ok\ntest_detached_evidence_edit_blocked (__main__.PreCommitTests.test_detached_evidence_edit_blocked) ... ok\ntest_main_control_edit_allowed (__main__.PreCommitTests.test_main_control_edit_allowed) ... ok\ntest_main_evidence_delete_blocked (__main__.PreCommitTests.test_main_evidence_delete_blocked) ... ok\ntest_main_evidence_edit_blocked (__main__.PreCommitTests.test_main_evidence_edit_blocked) ... ok\ntest_main_evidence_rename_out_blocked (__main__.PreCommitTests.test_main_evidence_rename_out_blocked) ... ok\ntest_main_evidence_type_change_blocked (__main__.PreCommitTests.test_main_evidence_type_change_blocked) ... ok\ntest_main_new_evidence_allowed (__main__.PreCommitTests.test_main_new_evidence_allowed) ... ok\ntest_unstaged_protected_edit_is_not_committed (__main__.PreCommitTests.test_unstaged_protected_edit_is_not_committed) ... ok\n\n----------------------------------------------------------------------\nRan 18 tests in 0.517s\n\nOK\n"
+  },
+  "bash_syntax": {
+    "argv": [
+      "bash",
+      "-n",
+      ".githooks/pre-commit"
+    ],
+    "exit_code": 0,
+    "stdout": "",
+    "stderr": ""
+  },
+  "repository_preservation_and_doc_checks": [
+    {
+      "check": "original staged patch unchanged",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "check": "HEAD unchanged",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "check": "old linked worktree unchanged and clean",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "check": "ADR-002 through ADR-014 byte-identical to HEAD",
+      "pass": true,
+      "detail": "13"
+    },
+    {
+      "check": "ADR-001 user metadata change preserved without additional edit",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "check": "ADR-001 frozen body unchanged",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "check": "Accepted ADR-015 untouched",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "check": "all existing raw evidence byte-identical to HEAD",
+      "pass": true,
+      "detail": "9"
+    },
+    {
+      "check": "11 official source URLs preserved",
+      "pass": true,
+      "detail": "11"
+    },
+    {
+      "check": "Formal contracts still pending at verification time",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "check": "no product code or go.mod added",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "check": "AGENTS remains below 60 lines",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "check": "local Markdown link targets exist",
+      "pass": true,
+      "detail": {
+        "checked": 117,
+        "missing": []
+      }
+    },
+    {
+      "check": "main worktree hook enabled locally",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "check": "old linked worktree hook configuration unaffected",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "check": "git diff --check",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "check": "git diff --cached --check",
+      "pass": true,
+      "detail": ""
+    }
+  ],
+  "verification_scope": "Temporary Git repositories; no Docker, SDK, Go, SQLite or traffic tests in this task. Link snapshot precedes addition of this report index entry.",
+  "independent_review": {
+    "findings": {
+      "important": 3,
+      "minor": 1
+    },
+    "resolutions": [
+      "Full refs/heads/ai/* lookup; same-name tag regression RED to GREEN",
+      "Preserve ignored content before candidate merge",
+      "Bidirectional pending test inventory plus actual tagged-file/test zero at completion of the corresponding implementation modules",
+      "Move phase-five integration commands before merge commit"
+    ]
+  },
+  "git_delivery": "Original staged patch unchanged; all review fixes left unstaged/untracked. No commit, push, merge or old-worktree synchronization."
+}

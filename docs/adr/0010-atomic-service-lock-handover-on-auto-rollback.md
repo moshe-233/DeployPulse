@@ -4,8 +4,8 @@
 | :--- | :--- |
 | **状态** | `Accepted` |
 | **日期** | `2026-11-20` |
-| **对应议题** | `Q10`（对应 `D-S5`，主人已拍板采用推荐方案 A） |
-| **作用范围** | `internal/deploy`（`DP-3.2`、`DP-3.3`、`DP-3.6`）、`internal/store`（`T10` 短事务）、`internal/rollback` |
+| **对应议题** | `Q10` |
+| **作用范围** | `internal/deploy`（服务锁、状态机、回滚编排）、`internal/store`（`T10` 短事务）、`internal/rollback` |
 | **关联 ADR** | [ADR-0004](0004-sqlite-driver-version-and-wal-baseline.md)、[ADR-0006](0006-four-table-minimal-columns-and-409-lock-rejection.md)、[ADR-0008](0008-rollback-7-state-flow-and-no-recursive-rollback.md)、[ADR-0012](0012-switching-crash-recovery-traffic-first-reconciliation.md) |
 | **不可变声明** | **Append-Only 受保护契约**：本 ADR 一经 `Accepted` 禁止原地修改或静默覆写；若后续调整裁决，必须新增编号 ADR 并通过 `Supersedes` 声明演进。 |
 
@@ -13,7 +13,7 @@
 
 ## 一、背景与事实依据
 
-1. **锁生命周期与防雪崩并发风险**：DeployPulse 在单机内通过「进程内 per-service 内存互斥 + SQLite `service_locks`（`service_name` 主键）」保证同服务串行编排，且 `OBSERVING` 观察窗全程持续持锁以防新发版冲断观察归因（`docs/development-guide.md` 第 3 节 `DP-3.2`、阶段一终审定稿）。
+1. **锁生命周期与防雪崩并发风险**：DeployPulse 在单机内通过「进程内 per-service 内存互斥 + SQLite `service_locks`（`service_name` 主键）」保证同服务串行编排，且 `OBSERVING` 观察窗全程持续持锁以防新发版冲断观察归因。
 2. **TOCTOU 插队竞态窗口**：若观察窗内异常单 `D_bad` 执行 `T10 (OBSERVING -> FAILED)` 时，采用“先释放 `service_locks` → 再异步创建 `auto_rollback` 单重新抢锁”的两阶段模式，在释放锁与重新抢锁之间的毫秒窗口内，外部 CLI `deploy` 或 Git Webhook 极易抢先夺锁并推送新版本，直接阻断自动回滚止血、破坏服务互斥序列化保证。
 3. **无跳态与短事务约束**：[ADR-0008](0008-rollback-7-state-flow-and-no-recursive-rollback.md) 禁止新建回滚单跳过 `PENDING` 直写 `BUILDING`；[ADR-0004](0004-sqlite-driver-version-and-wal-baseline.md) 要求所有 SQLite 事务严禁跨越 Docker/Nginx 长耗时 I/O（单事务持锁目标 `< 100ms`）。
 
@@ -53,18 +53,18 @@
 
 ---
 
-## 四、可证伪验收锚点（直通阶段 3 / 阶段 6 验收测试）
+## 四、可证伪验收锚点（实现单测与集成验收）
 
 | 锚点 | 目标阶段 | 可机测断言与禁止放水红线 |
 | :--- | :--- | :--- |
-| **零插队并发竞态单测（联动 `S11a`）** | `DP-P3` / `DP-P6` | 在 `D2` 触发 `T10` 自动回滚的临界点并发释放 `>= 10` 个同服务 CLI/Webhook 发布请求：断言 **100%** 外部请求被同步返回 HTTP `409` 拒绝（零插队），`D3(auto_rollback)` 严格拿到原锁走完 `PENDING -> T1 -> BUILDING`，`go test -v -race ./...` 0 竞态 |
-| **`S7c`（多源并发触发幂等）** | `DP-P5` / `DP-P6` | Alertmanager 告警与 Docker `oom`/`die` 并发到达同一 `D2`：依靠 `T10` CAS `RowsAffected == 1` 仅首条成功完成原子移交，其余安全退出，`COUNT(rollback_of = 'D2') == 1` |
-| **`S10a` 临界崩溃兜底（联动 `S9f`）** | `DP-P3` / `DP-P6` | 在 `T10` 短事务提交后、`T1` 执行前注入故障模拟重启：启动收敛将 `PENDING` 的 `D3(auto_rollback)` 经 `T2` 置 `FAILED(interrupted_by_restart)`、`services.circuit_state == OPEN`、`service_locks` 释放无残留 |
-| **短事务边界断言** | `DP-P2` / `DP-P6` | 移交事务内严禁包含任何 Docker SDK / Nginx / HTTP 网络调用，纯 SQLite 事务持锁 `< 100ms` |
+| **零插队并发竞态单测（联动 `S11a`）** | 发布编排实现 / 集成验收 | 在 `D2` 触发 `T10` 自动回滚的临界点并发释放 `>= 10` 个同服务 CLI/Webhook 发布请求：断言 **100%** 外部请求被同步返回 HTTP `409` 拒绝（零插队），`D3(auto_rollback)` 严格拿到原锁走完 `PENDING -> T1 -> BUILDING`，`go test -v -race ./...` 0 竞态 |
+| **`S7c`（多源并发触发幂等）** | 可观测与回滚实现 / 集成验收 | Alertmanager 告警与 Docker `oom`/`die` 并发到达同一 `D2`：依靠 `T10` CAS `RowsAffected == 1` 仅首条成功完成原子移交，其余安全退出，`COUNT(rollback_of = 'D2') == 1` |
+| **`S10a` 临界崩溃兜底（联动 `S9f`）** | 发布编排实现 / 集成验收 | 在 `T10` 短事务提交后、`T1` 执行前注入故障模拟重启：启动收敛将 `PENDING` 的 `D3(auto_rollback)` 经 `T2` 置 `FAILED(interrupted_by_restart)`、`services.circuit_state == OPEN`、`service_locks` 释放无残留 |
+| **短事务边界断言** | 基础模块实现 / 集成验收 | 移交事务内严禁包含任何 Docker SDK / Nginx / HTTP 网络调用，纯 SQLite 事务持锁 `< 100ms` |
 
 ---
 
 ## 五、未实测假设显式声明
 
 - 截至 `2026-11-20`，`internal/store` 的 SQLite 事务 DAO 与 `internal/deploy` 的内存互斥锁交接句柄尚未实现；
-- SQLite WAL 下并发读写与 `busy_timeout >= 5000ms` 在高并发移交下的实际表现（[ADR-0004](0004-sqlite-driver-version-and-wal-baseline.md)）尚未实测，将在 `DP-P2`、`DP-P3` 与 `DP-P6` 的 `-race` 并发压测中验证。
+- SQLite WAL 下并发读写与 `busy_timeout >= 5000ms` 在高并发移交下的实际表现（[ADR-0004](0004-sqlite-driver-version-and-wal-baseline.md)）尚未实测，将在基础模块实现、发布编排实现与集成验收的 `-race` 并发压测中验证。

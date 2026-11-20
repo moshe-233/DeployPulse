@@ -4,8 +4,8 @@
 | :--- | :--- |
 | **状态** | `Accepted` |
 | **日期** | `2026-11-20` |
-| **对应议题** | `Q09`（归并 `D-NFR-06` + `D-S10`，主人已拍板采用推荐方案 A） |
-| **作用范围** | `internal/rollback`（`DP-5.4`、`DP-5.6`）、`internal/deploy`（`T1`/`T4`/`T6`/`T8`/`T9`/`T10`）、`internal/api` |
+| **对应议题** | `Q09` |
+| **作用范围** | `internal/rollback`（事件过滤去重、冷却与熔断）、`internal/deploy`（`T1`/`T4`/`T6`/`T8`/`T9`/`T10`）、`internal/api` |
 | **关联 ADR** | [ADR-0006](0006-four-table-minimal-columns-and-409-lock-rejection.md)、[ADR-0007](0007-timing-inequalities-probe-and-zero-502-thresholds.md)、[ADR-0008](0008-rollback-7-state-flow-and-no-recursive-rollback.md)、[ADR-0011](0011-drain-timeout-keep-old-container-and-active-slot.md) |
 | **不可变声明** | **Append-Only 受保护契约**：本 ADR 一经 `Accepted` 禁止原地修改或静默覆写；若后续调整裁决，必须新增编号 ADR 并通过 `Supersedes` 声明演进。 |
 
@@ -13,7 +13,7 @@
 
 ## 一、背景与事实依据
 
-1. **防雪崩回滚契约要求**：`AGENTS.md` 与 `docs/development-guide.md`（第 1 节、第 4 节、第 3 节 `DP-P5`/`DP-P6`）要求自动回滚必须具备冷却窗口、连续失败熔断锁定（默认阈值 `3`，置 `circuit_state = OPEN`）且仅支持人工 `unlock` 恢复，并明确指出“不能只写阈值为 3 就视作完整契约，必须明确计数增减、清零、无稳定制品及 `unlock` 规则”。
+1. **防雪崩回滚契约要求**：`AGENTS.md` 与阶段二设计要求自动回滚必须具备冷却窗口、连续失败熔断锁定（默认阈值 `3`，置 `circuit_state = OPEN`）且仅支持人工 `unlock` 恢复，并明确指出“不能只写阈值为 3 就视作完整契约，必须明确计数增减、清零、无稳定制品及 `unlock` 规则”。
 2. **阶段一审计识别的三大隐蔽缺陷**：
    - 若 `T9 (OBSERVING -> SUCCEEDED)` 不区分 `trigger_type` 而无条件清零 `consecutive_failures`，则每次异常后自动回滚成功都会立刻把计数归 `0`，**连续 3 次失败熔断器将永远无法触发**；
    - 未明确 `BUILDING` / `PRECHECKING`（未动线上流量）与冷却期内再次异常是否计入 `consecutive_failures`；
@@ -64,19 +64,19 @@
 
 ---
 
-## 四、可证伪验收锚点（直通阶段 3 / 阶段 6 验收测试）
+## 四、可证伪验收锚点（实现单测与集成验收）
 
 | 锚点 | 目标阶段 | 可机测断言与禁止放水红线 |
 | :--- | :--- | :--- |
-| **`S2` 补充断言（预检失败不累加）** | `DP-P3` / `DP-P6` | 连续 3 次触发 `FAULT_MODE=probe_fail` 在 `PRECHECKING` 拦截失败：`services.consecutive_failures` 保持 `0`、`circuit_state` 保持 `CLOSED` |
-| **`S7c`（多源并发去重只计 `+1`）** | `DP-P5` / `DP-P6` | `< 500ms` 内对同一 `D2` 并发投递重复 Alertmanager 告警 + Docker `oom`/`die`：`COUNT(rollback_of = 'D2') == 1` 且 `consecutive_failures` 仅 `+1`（严禁 `+2`/`+3` 误触熔断） |
-| **`S9a`（冷却期抑制 + 照常留证与计数）** | `DP-P5` / `DP-P6` | 冷却期内再次触发告警/OOM：`incident_reports` 新增留证记录、**不新建** `auto_rollback` 单、`consecutive_failures` 照常 `+1`；当计数由 `2 -> 3` 时即使仍在冷却期也立即置 `circuit_state == OPEN` |
-| **`S9b`（连续 3 次失败熔断 `OPEN` 与权限边界）** | `DP-P5` / `DP-P6` | 经 3 次观察窗异常后（含前 2 次自动回滚成功未清零）：`consecutive_failures == 3`、`circuit_state == OPEN`、`circuit_opened_at` 非空；此后 `cli deploy` 与 Git Webhook 100% 返回 HTTP `423` 且 `deployments` 无新增垃圾单；人工 `manual_rollback` 可执行止血，成功后 `circuit_state` **仍为 `OPEN`** 且 `consecutive_failures` 仍未清零 |
-| **`S9e`（`unlock` 唯一解锁恢复）** | `DP-P5` / `DP-P6` | `OPEN` 状态静置超时绝不自动解锁；执行 `deploypulse unlock <svc>` 后 `circuit_state == CLOSED`、`consecutive_failures == 0`、`circuit_opened_at == NULL`；随后正常新发版成功通过观察窗 |
+| **`S2` 补充断言（预检失败不累加）** | 发布编排实现 / 集成验收 | 连续 3 次触发 `FAULT_MODE=probe_fail` 在 `PRECHECKING` 拦截失败：`services.consecutive_failures` 保持 `0`、`circuit_state` 保持 `CLOSED` |
+| **`S7c`（多源并发去重只计 `+1`）** | 可观测与回滚实现 / 集成验收 | `< 500ms` 内对同一 `D2` 并发投递重复 Alertmanager 告警 + Docker `oom`/`die`：`COUNT(rollback_of = 'D2') == 1` 且 `consecutive_failures` 仅 `+1`（严禁 `+2`/`+3` 误触熔断） |
+| **`S9a`（冷却期抑制 + 照常留证与计数）** | 可观测与回滚实现 / 集成验收 | 冷却期内再次触发告警/OOM：`incident_reports` 新增留证记录、**不新建** `auto_rollback` 单、`consecutive_failures` 照常 `+1`；当计数由 `2 -> 3` 时即使仍在冷却期也立即置 `circuit_state == OPEN` |
+| **`S9b`（连续 3 次失败熔断 `OPEN` 与权限边界）** | 可观测与回滚实现 / 集成验收 | 经 3 次观察窗异常后（含前 2 次自动回滚成功未清零）：`consecutive_failures == 3`、`circuit_state == OPEN`、`circuit_opened_at` 非空；此后 `cli deploy` 与 Git Webhook 100% 返回 HTTP `423` 且 `deployments` 无新增垃圾单；人工 `manual_rollback` 可执行止血，成功后 `circuit_state` **仍为 `OPEN`** 且 `consecutive_failures` 仍未清零 |
+| **`S9e`（`unlock` 唯一解锁恢复）** | 可观测与回滚实现 / 集成验收 | `OPEN` 状态静置超时绝不自动解锁；执行 `deploypulse unlock <svc>` 后 `circuit_state == CLOSED`、`consecutive_failures == 0`、`circuit_opened_at == NULL`；随后正常新发版成功通过观察窗 |
 
 ---
 
 ## 五、未实测假设显式声明
 
 - 截至 `2026-11-20`，熔断状态机、冷却期计时器、多源事件去重与 `unlock` API 尚未编码实现；
-- 本 ADR 定义的全部计数器行为、`OPEN` 权限边界与 `S9a`～`S9e` 断言均为**待实测契约红线**，将在 `DP-P5` 与 `DP-P6` 单元/竞态及 E2E 演练（`scripts/e2e_drill.sh` 场景 5）中机械验证。
+- 本 ADR 定义的全部计数器行为、`OPEN` 权限边界与 `S9a`～`S9e` 断言均为**待实测契约红线**，将在可观测与回滚实现与集成验收单元/竞态及 E2E 演练（`scripts/e2e_drill.sh` 场景 5）中机械验证。

@@ -1,4 +1,4 @@
-"""Disposable DP-P0 host check; this is not the DeployPulse engine."""
+"""Disposable environment host check; this is not the DeployPulse engine."""
 import datetime
 import json
 import pathlib

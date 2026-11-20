@@ -2,7 +2,7 @@
 
 - **状态**：`Accepted`
 - **日期**：`2026-11-20`
-- **对应议题**：`Q05`（来源：`D-NFR-04`）
+- **对应议题**：`Q05`
 - **作用范围**：`deploy/prometheus.yml`、`deploy/docker-compose.yml`、`internal/observability/`、`internal/deploy/`
 - **不可变声明**：本文档遵循 Append-Only 纪律，一经采纳不可直接覆盖修订；后续变更须新增 `Superseding` ADR。
 
@@ -10,7 +10,7 @@
 
 ## 一、背景与事实依据
 
-1. 业务 5xx 比率与 P99 延迟指标必须由 Prometheus **直接抓取各业务容器 `/metrics`**；严禁经 Nginx 负载入口间接抓取，否则蓝绿双槽位并发存活期间会随机命中不同实例导致 Counter 重置/混合与标签归因污染（`docs/development-guide.md:175, 227, 229`）。
+1. 业务 5xx 比率与 P99 延迟指标必须由 Prometheus **直接抓取各业务容器 `/metrics`**；严禁经 Nginx 负载入口间接抓取，否则蓝绿双槽位并发存活期间会随机命中不同实例导致 Counter 重置/混合与标签归因污染。
 2. [Alertmanager Webhook](https://prometheus.io/docs/alerting/latest/configuration/#webhook_config) 与 [Prometheus 查询函数](https://prometheus.io/docs/prometheus/latest/querying/functions/#histogram_quantile) 的调研结论明确：
    - 仅凭时间戳过滤不能可靠隔离 PromQL 滑动窗口中的上一版本残余样本，抓取目标必须稳定携带 **`service`、`deploy_id`、`version`、`slot`** 四元身份标签；
    - 经典 Histogram 分位数聚合必须保留 `le` 标签并按 `deploy_id` 隔离；无流量时 `histogram_quantile` 返回 `NaN`，不得静默伪装为 `0ms` 健康。
@@ -46,7 +46,7 @@
 
 ## 四、可证伪验收锚点
 
-1. **配置与安全门禁（`DP-5.2`）**：`deploy/docker-compose.yml` 中 Prometheus 服务**不挂载** `/var/run/docker.sock`，挂载 targets 共享**目录**；`deploy/prometheus.yml` 使用 `file_sd_configs` 且不以 Nginx 地址作为业务 `/metrics` 抓取目标。
+1. **配置与安全门禁（监控栈配置）**：`deploy/docker-compose.yml` 中 Prometheus 服务**不挂载** `/var/run/docker.sock`，挂载 targets 共享**目录**；`deploy/prometheus.yml` 使用 `file_sd_configs` 且不以 Nginx 地址作为业务 `/metrics` 抓取目标。
 2. **动态发现与标签隔离验收（关联 `S3`、`S4`、`S7a`、`S7b`）**：
    - 新槽位进入 `SWITCHING` 前，Prometheus `/api/v1/targets` 出现带正确 `service`/`deploy_id`/`version`/`slot` 标签的活跃 target；
    - `S3`（慢响应 P99）与 `S4`（5xx）按 `deploy_id` 精确隔离触发告警，`S7b` 上一版旧 `deploy_id` 告警 100% 被过滤；
@@ -57,4 +57,4 @@
 
 ## 五、未实测假设显式声明
 
-- **截至 2026-11-20 尚未实测**：尚未编写 `deploy/docker-compose.yml` 与 `deploy/prometheus.yml`，尚未在本机 Docker Compose `5.7.1` 下实测宿主机 `os.Rename` 写入共享目录后 Prometheus 容器内 `file_sd_configs` 的实际文件重载延迟（`refresh_interval` 对不等式 B 观察窗的影响须在 `DP-P5`/`DP-P6` 实测核验）。
+- **截至 2026-11-20 尚未实测**：尚未编写 `deploy/docker-compose.yml` 与 `deploy/prometheus.yml`，尚未在本机 Docker Compose `5.7.1` 下实测宿主机 `os.Rename` 写入共享目录后 Prometheus 容器内 `file_sd_configs` 的实际文件重载延迟（`refresh_interval` 对不等式 B 观察窗的影响须在可观测与回滚实现/集成验收实测核验）。

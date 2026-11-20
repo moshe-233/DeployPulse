@@ -40,3 +40,7 @@
 __pycache__/
 *.py[cod]
 .DS_Store
+
+# Agent scratchpad and cross-session handoff (never committed to main)
+/.scratch/
+/.agent/

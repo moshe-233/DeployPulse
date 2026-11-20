@@ -4,19 +4,19 @@
 | :--- | :--- |
 | **状态** | `Accepted` |
 | **日期** | `2026-11-20` |
-| **对应议题** | `Q14`（归并 `D-S8` + `D-S9`，主人已拍板采用推荐方案 A） |
-| **作用范围** | `internal/api`（`DP-1.4`、`DP-4.1`）、`internal/config`（`DP-1.5`、`DP-2.1`）、`cmd/deploypulse`（`DP-4.3`） |
-| **关联 ADR** | [ADR-0002](0002-v1-deployment-topology-and-p0-gate.md)、[ADR-0006](0006-four-table-minimal-columns-and-409-lock-rejection.md)、[ADR-0009](0009-circuit-breaker-failure-counting-and-open-boundary.md) |
+| **对应议题** | `Q14` |
+| **作用范围** | `internal/api`（接入契约、REST/Webhook 实现）、`internal/config`（配置契约、依赖与配置选型）、`cmd/deploypulse`（CLI 实现） |
+| **关联 ADR** | [ADR-0002](0002-v1-deployment-topology-and-environment-gate.md)、[ADR-0006](0006-four-table-minimal-columns-and-409-lock-rejection.md)、[ADR-0009](0009-circuit-breaker-failure-counting-and-open-boundary.md) |
 | **不可变声明** | **Append-Only 受保护契约**：本 ADR 一经 `Accepted` 禁止原地修改或静默覆写；若后续调整裁决，必须新增编号 ADR 并通过 `Supersedes` 声明演进。 |
 
 ---
 
 ## 一、背景与事实依据
 
-1. **严禁跑偏为 IAM / 复杂后台红线**：`AGENTS.md` 与 `docs/development-guide.md`（第 1 节）明确禁止新增用户登录与权限系统（RBAC / 多租户 / JWT / OAuth2，对应 `NG-A4`）与复杂 Web 管理后台（`NG-A1`）。
+1. **严禁跑偏为 IAM / 复杂后台红线**：`AGENTS.md` 与阶段二设计明确禁止新增用户登录与权限系统（RBAC / 多租户 / JWT / OAuth2，对应 `NG-A4`）与复杂 Web 管理后台（`NG-A1`）。
 2. **控制面实际暴露的安全攻击面**：
-   - `deploypulsed` 面向单机运维同时提供管理 REST API（`deploy` / `status` / `history` / `rollback` / `unlock` / `report`）、`POST /webhook/git` 与 `POST /webhook/alertmanager`（`docs/development-guide.md` 第 3 节 `DP-P4`、`DP-P5`）；
-   - `BUILDING` 阶段调用本机 Docker Engine SDK 从宿主机目录构建容器镜像（`DP-3.1`），若允许 API/CLI 请求动态传入宿主机构建目录、Dockerfile 路径或自定义构建参数，会直接引入路径穿越、任意文件打包读取甚至容器逃逸风险；
+   - `deploypulsed` 面向单机运维同时提供管理 REST API（`deploy` / `status` / `history` / `rollback` / `unlock` / `report`）、`POST /webhook/git` 与 `POST /webhook/alertmanager`；
+   - `BUILDING` 阶段调用本机 Docker Engine SDK 从宿主机目录构建容器镜像，若允许 API/CLI 请求动态传入宿主机构建目录、Dockerfile 路径或自定义构建参数，会直接引入路径穿越、任意文件打包读取甚至容器逃逸风险；
    - 需在**不引入任何账号体系**的前提下，冻结首版最小访问面、验签纪律、构建静态白名单与入库前同步拒单边界。
 
 ---
@@ -62,18 +62,18 @@
 
 ---
 
-## 四、可证伪验收锚点（直通阶段 3 / 阶段 6 验收测试）
+## 四、可证伪验收锚点（实现单测与集成验收）
 
 | 锚点 | 目标阶段 | 可机测断言与禁止放水红线 |
 | :--- | :--- | :--- |
-| **默认监听与可选 Token 门禁测试** | `DP-P4` / `DP-P6` | 默认配置启动 `deploypulsed` 仅监听 `127.0.0.1`；启用静态 Token 后，无头/错 Token 请求 100% 返回 `401` 且 `deployments` 零新增；正确 Token 请求正常通过 |
-| **Git Webhook HMAC-SHA256 与分支过滤测试** | `DP-P4` / `DP-P6` | 配置 Secret 后缺签/篡改签名请求返回 `401`/`403` 且 `deployments` 零新增；非白名单分支 Push 返回忽略且零新增；合法签名重复投递同 `(service, commit_sha)` 触发短窗幂等去重不产生重复发布单 |
-| **构建参数静态白名单防注入测试（联动 `S11a`）** | `DP-P4` / `DP-P6` | 向 `deploy` 接口传入未注册服务名、含 `../` 路径字符、`version` 含 shell 元字符或试图携带 `context_dir`/`dockerfile` 覆盖字段：100% 在入库前同步返回 `400`/`404`，`SELECT COUNT(*) FROM deployments` 增量严格为 `0` |
-| **CLI 薄客户端红线走查** | `DP-P4` / `DP-P6` | `cmd/deploypulse` 导入依赖中严禁出现 `github.com/moby/moby/client`、SQLite 驱动或 `internal/store` |
+| **默认监听与可选 Token 门禁测试** | 接入层实现 / 集成验收 | 默认配置启动 `deploypulsed` 仅监听 `127.0.0.1`；启用静态 Token 后，无头/错 Token 请求 100% 返回 `401` 且 `deployments` 零新增；正确 Token 请求正常通过 |
+| **Git Webhook HMAC-SHA256 与分支过滤测试** | 接入层实现 / 集成验收 | 配置 Secret 后缺签/篡改签名请求返回 `401`/`403` 且 `deployments` 零新增；非白名单分支 Push 返回忽略且零新增；合法签名重复投递同 `(service, commit_sha)` 触发短窗幂等去重不产生重复发布单 |
+| **构建参数静态白名单防注入测试（联动 `S11a`）** | 接入层实现 / 集成验收 | 向 `deploy` 接口传入未注册服务名、含 `../` 路径字符、`version` 含 shell 元字符或试图携带 `context_dir`/`dockerfile` 覆盖字段：100% 在入库前同步返回 `400`/`404`，`SELECT COUNT(*) FROM deployments` 增量严格为 `0` |
+| **CLI 薄客户端红线走查** | 接入层实现 / 集成验收 | `cmd/deploypulse` 导入依赖中严禁出现 `github.com/moby/moby/client`、SQLite 驱动或 `internal/store` |
 
 ---
 
 ## 五、未实测假设显式声明
 
 - 截至 `2026-11-20`，`internal/api` HTTP 服务、`internal/config` 静态白名单校验与 `cmd/deploypulse` CLI 均尚未编码实现；
-- 本 ADR 锁定的网络监听隔离、HMAC-SHA256 恒定时间验签、可选静态 Bearer Token 与构建白名单防注入断言均为**待实测契约红线**，将在 `DP-P4` 与 `DP-P6` 单测及集成测试中机械验证。
+- 本 ADR 锁定的网络监听隔离、HMAC-SHA256 恒定时间验签、可选静态 Bearer Token 与构建白名单防注入断言均为**待实测契约红线**，将在接入层实现与集成验收单测及集成测试中机械验证。

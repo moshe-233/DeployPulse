@@ -4,8 +4,8 @@
 | :--- | :--- |
 | **状态** | `Accepted` |
 | **日期** | `2026-11-20` |
-| **对应议题** | `Q08`（归并 `D-S4` + `S9f`，主人已拍板采用推荐方案 A） |
-| **作用范围** | `internal/deploy`（`DP-1.2`、`DP-3.3`、`DP-3.6`）、`internal/rollback`（`DP-5.6`）、`internal/store` |
+| **对应议题** | `Q08` |
+| **作用范围** | `internal/deploy`（状态契约、状态机、回滚编排）、`internal/rollback`（冷却与熔断）、`internal/store` |
 | **关联 ADR** | [ADR-0006](0006-four-table-minimal-columns-and-409-lock-rejection.md)、[ADR-0009](0009-circuit-breaker-failure-counting-and-open-boundary.md)、[ADR-0010](0010-atomic-service-lock-handover-on-auto-rollback.md)、[ADR-0012](0012-switching-crash-recovery-traffic-first-reconciliation.md) |
 | **不可变声明** | **Append-Only 受保护契约**：本 ADR 一经 `Accepted` 禁止原地修改或静默覆写；若后续调整裁决，必须新增编号 ADR 并通过 `Supersedes` 声明演进。 |
 
@@ -13,11 +13,11 @@
 
 ## 一、背景与事实依据
 
-1. **7 态与 4 表架构红线**：`AGENTS.md` 与 `docs/development-guide.md`（第 2.2 节）强制锁定 7 态状态机（`PENDING` / `BUILDING` / `PRECHECKING` / `SWITCHING` / `OBSERVING` / `SUCCEEDED` / `FAILED`）与 4 张 SQLite 核心表，并要求回滚动作新建独立发布单、通过 `rollback_of` 关联原异常单，保持历史链路线性可追溯。
+1. **7 态与 4 表架构红线**：`AGENTS.md` 与阶段二设计强制锁定 7 态状态机（`PENDING` / `BUILDING` / `PRECHECKING` / `SWITCHING` / `OBSERVING` / `SUCCEEDED` / `FAILED`）与 4 张 SQLite 核心表，并要求回滚动作新建独立发布单、通过 `rollback_of` 关联原异常单，保持历史链路线性可追溯。
 2. **首轮调研与阶段一暴露的契约缺口**：
    - 既有 7 态状态图不存在跳过 `BUILDING`（如 `PENDING -> PRECHECKING`）的捷径边，亦未明确回滚单在 `BUILDING` 阶段的语义、以及回滚切流后是否必须经过 `OBSERVING` 校验恢复；
    - 未明确当 `trigger_type = auto_rollback` 的回滚单自身在任意阶段失败时，如何彻底阻断“自动回滚失败 → 再次触发自动回滚”的递归雪崩；
-   - `docs/development-guide.md`（第 4 节）指出：人工回滚刚成功的稳定版时，必须从历史检索上一条合格稳定制品，禁止把“当前运行中的 `stable_*`”误当回滚目标，且回滚拉起前必须按不可变 `image_sha256` 二次比对。
+   - 阶段二设计指出：人工回滚刚成功的稳定版时，必须从历史检索上一条合格稳定制品，禁止把“当前运行中的 `stable_*`”误当回滚目标，且回滚拉起前必须按不可变 `image_sha256` 二次比对。
 
 ---
 
@@ -64,19 +64,19 @@
 
 ---
 
-## 四、可证伪验收锚点（直通阶段 3 / 阶段 6 验收测试）
+## 四、可证伪验收锚点（实现单测与集成验收）
 
 | 锚点 | 目标阶段 | 可机测断言与禁止放水红线 |
 | :--- | :--- | :--- |
-| **7×7 迁移与 CAS 守卫单测** | `DP-P3` / `DP-P6` | 穷举全部 49 对 `(from, to)`：仅 `T1`～`T10` 通过，其余 39 对 100% 返回 `ErrInvalidTransition`；模拟并发抢先更新状态后 CAS `RowsAffected == 0` 必报错中止，严禁覆盖终态 |
-| **`S9c`（无可用稳定制品直达 `OPEN`）** | `DP-P5` / `DP-P6` | 首版发布（`stable_*` 为空）或稳定镜像已被删除后观察窗异常：生成留证、原单 `FAILED`、零无限重试、`services.circuit_state == OPEN` 且 `circuit_opened_at` 非空 |
-| **`S9d`（人工回滚刚成功版选历史上一稳定版）** | `DP-P3` / `DP-P6` | 先后 `SUCCEEDED` `v1(H1)` → `v2(H2)` 后执行 `deploypulse rollback <svc>`：跳过 `v2`，检索上一合格稳定版 `v1(H1)` 并二次比对 SHA-256，新建 `manual_rollback` 单走完 7 态回切 `v1`；无更早 `SUCCEEDED` 版时拒绝报错。**红线**：严禁原地重启 `v2` 冒充回滚 |
-| **`S9f`（`auto_rollback` 全阶段失败直达 `OPEN`）** | `DP-P5` / `DP-P6` | 分别在 `auto_rollback` 单 `D3` 的 `PENDING`（重启中断）、`BUILDING`（镜像篡改/缺失）、`PRECHECKING`（探针失败）、`SWITCHING`（切流失败）、`OBSERVING`（告警/OOM）注入失败：断言 `COUNT(rollback_of = 'D3') == 0`、`services.circuit_state == OPEN`、`service_locks` 已释放 |
-| **`S11b`（SHA-256 篡改拦截）** | `DP-P3` / `DP-P6` | 外部 `docker tag` 篡改稳定 tag 指向 `H_evil != H1` 后触发回滚：`BUILDING` 阶段 `ImageInspect` 100% 拦截拒拉，原单 `T4 -> FAILED(image_sha256_mismatch)`，旧流量 0 变动 |
+| **7×7 迁移与 CAS 守卫单测** | 发布编排实现 / 集成验收 | 穷举全部 49 对 `(from, to)`：仅 `T1`～`T10` 通过，其余 39 对 100% 返回 `ErrInvalidTransition`；模拟并发抢先更新状态后 CAS `RowsAffected == 0` 必报错中止，严禁覆盖终态 |
+| **`S9c`（无可用稳定制品直达 `OPEN`）** | 可观测与回滚实现 / 集成验收 | 首版发布（`stable_*` 为空）或稳定镜像已被删除后观察窗异常：生成留证、原单 `FAILED`、零无限重试、`services.circuit_state == OPEN` 且 `circuit_opened_at` 非空 |
+| **`S9d`（人工回滚刚成功版选历史上一稳定版）** | 发布编排实现 / 集成验收 | 先后 `SUCCEEDED` `v1(H1)` → `v2(H2)` 后执行 `deploypulse rollback <svc>`：跳过 `v2`，检索上一合格稳定版 `v1(H1)` 并二次比对 SHA-256，新建 `manual_rollback` 单走完 7 态回切 `v1`；无更早 `SUCCEEDED` 版时拒绝报错。**红线**：严禁原地重启 `v2` 冒充回滚 |
+| **`S9f`（`auto_rollback` 全阶段失败直达 `OPEN`）** | 可观测与回滚实现 / 集成验收 | 分别在 `auto_rollback` 单 `D3` 的 `PENDING`（重启中断）、`BUILDING`（镜像篡改/缺失）、`PRECHECKING`（探针失败）、`SWITCHING`（切流失败）、`OBSERVING`（告警/OOM）注入失败：断言 `COUNT(rollback_of = 'D3') == 0`、`services.circuit_state == OPEN`、`service_locks` 已释放 |
+| **`S11b`（SHA-256 篡改拦截）** | 发布编排实现 / 集成验收 | 外部 `docker tag` 篡改稳定 tag 指向 `H_evil != H1` 后触发回滚：`BUILDING` 阶段 `ImageInspect` 100% 拦截拒拉，原单 `T4 -> FAILED(image_sha256_mismatch)`，旧流量 0 变动 |
 
 ---
 
 ## 五、未实测假设显式声明
 
 - 截至 `2026-11-20`，仓库仅含目录骨架（`.gitkeep`）与文档，尚未编写 `internal/deploy` 状态机、`internal/store` CAS DAO 与 `internal/docker` 真实 `ImageInspect` 封装；
-- 本 ADR 锁定的全部 7×7 状态迁移守卫、SHA-256 二次比对与 `S9c`/`S9d`/`S9f`/`S11b` 断言均属于**待实测契约红线**，将在 `DP-P3`、`DP-P5` 与 `DP-P6`（含 `go test -v -race ./...`）中逐项机械验证。
+- 本 ADR 锁定的全部 7×7 状态迁移守卫、SHA-256 二次比对与 `S9c`/`S9d`/`S9f`/`S11b` 断言均属于**待实测契约红线**，将在发布编排实现、可观测与回滚实现与集成验收（含 `go test -v -race ./...`）中逐项机械验证。

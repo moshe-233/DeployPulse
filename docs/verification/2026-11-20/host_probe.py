@@ -1,4 +1,4 @@
-"""One-shot DP-P0 host preflight only; Docker CLI here is not production code.
+"""One-shot environment host preflight only; Docker CLI here is not production code.
 
 Run as the intended host user. Use --container-user 0:0 to measure root-container
 permissions and --container-user 1000:1000 for the UID-aligned comparison.

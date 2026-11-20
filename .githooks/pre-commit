@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Detached HEAD is valid; other Git errors must not silently disable the gate.
+if branch=$(git symbolic-ref --quiet HEAD); then
+  :
+else
+  result=$?
+  if [[ "$result" -ne 1 ]]; then
+    exit "$result"
+  fi
+  branch=DETACHED
+fi
+
+# NUL delimiters preserve Unicode, whitespace and newlines. Disabling rename
+# detection checks both the deleted source and added destination independently.
+# Use a file so a failed diff cannot be hidden by process substitution.
+changes=$(mktemp)
+trap 'rm -f -- "$changes"' EXIT
+if ! git diff --cached --no-renames --no-ext-diff --name-status -z > "$changes"; then
+  echo "[BLOCKED] Cannot inspect staged paths; fix the Git error first." >&2
+  exit 1
+fi
+
+blocked=0
+while IFS= read -r -d '' status; do
+  if ! IFS= read -r -d '' path; then
+    echo "[BLOCKED] Incomplete staged path record." >&2
+    exit 1
+  fi
+  if [[ "$branch" == refs/heads/ai/* ]]; then
+    case "$path" in
+      AGENTS.md|CLAUDE.md|.agents/protocols|.agents/protocols/*|.githooks|.githooks/*|docs/adr|docs/adr/*|docs/spec|docs/spec/*|docs/verification|docs/verification/*)
+        printf '[BLOCKED] Protected path on branch %q: %q\n' "$branch" "$path" >&2
+        blocked=1
+        ;;
+    esac
+  fi
+  # Every change to existing evidence is forbidden, including file-type changes.
+  if [[ "$path" == docs/verification/* && "$status" != A ]]; then
+    printf '[BLOCKED] Append-only evidence (%s): %q\n' "$status" "$path" >&2
+    blocked=1
+  fi
+done < "$changes"
+
+if [[ "$blocked" -ne 0 ]]; then
+  echo "Preserve existing work; submit control changes for human review and add evidence in new files." >&2
+fi
+exit "$blocked"
