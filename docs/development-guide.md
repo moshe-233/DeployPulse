@@ -84,8 +84,8 @@ stateDiagram-v2
 
 | 阶段 | 阶段名称 | 前置依赖 | 当前状态 |
 | :--- | :--- | :--- | :--- |
-| `DP-P0` | 开发环境与工具链校验 | 无 | `[ ] 进行中（缺 strace / tcpdump 及宿主非 root /proc 实测）` |
-| `DP-P1` | 架构设计与接口契约固化 | `DP-P0` | `[ ] 进行中（已建仓并冻结 ADR-001～014，DP-1.2～1.5 契约文件待落盘；P0 出口未通过）` |
+| `DP-P0` | 开发环境与工具链校验 | 无 | `[x] 已通过（2026-11-20，宿主普通用户采样与诚实降级边界已验收）` |
+| `DP-P1` | 架构设计与接口契约固化 | `DP-P0` | `[ ] 进行中（已建仓并冻结 ADR-001～014，DP-1.2～1.5 契约文件待落盘；P0 出口已通过）` |
 | `DP-P2` | 工程脚手架、基础设施与可控 Demo 标靶 | `DP-P1` | `[ ] 待开始` |
 | `DP-P3` | 核心发布引擎与无损蓝绿切流 | `DP-P2` | `[ ] 待开始` |
 | `DP-P4` | 接入层实现（CLI 与 Git Webhook） | `DP-P3` | `[ ] 待开始` |
@@ -101,9 +101,9 @@ stateDiagram-v2
 
 - [x] `DP-0.1` 检查 `go version`（Go 1.22+）、`git`、`make` 可用。
 - [x] `DP-0.2` 检查 `docker info` 与 `docker compose version`，确认当前用户可直接访问 `/var/run/docker.sock`（实测 Compose 为 `5.7.1`，兼容性待后续验证）。
-- [ ] `DP-0.3` 检查验证与排障工具：`python3`、`curl`、`jq`、`ss`、`lsof`、`strace`、`tcpdump`、`journalctl`（当前缺 `strace`、`tcpdump`）。
+- [x] `DP-0.3` 检查验证与排障工具：`python3`、`curl`、`jq`、`ss`、`lsof`、`strace`、`tcpdump`、`journalctl`（2026-11-20 补齐 `strace 7.3`、`tcpdump 4.99.7`，全部检查命令退出码为 0）。
 - [x] `DP-0.4` 记录内核与 cgroup 版本（`uname -r && stat -fc %T /sys/fs/cgroup`），验证容器 `--memory` 限制生效。
-- [ ] **出口验收**：上述工具全部正常响应，且宿主机可正常拉起并销毁最小 Docker 容器。
+- [x] **出口验收（2026-11-20）**：全部工具正常响应，宿主可正常拉起并销毁最小 Docker 容器；依据 `ADR-002` 已留存宿主 `/proc`、cgroup v2 OOM 增量、运行 UID/Capabilities 及权限降级边界证据。宿主普通用户 `CapEff=0`，同 UID 容器四项 `/proc` 可读，root 容器 FD 按 `ADR-013` 标记 `unavailable(EACCES)`。原始探针及最终复核见第五节，不宣称任意 root FD 可读或生产采样器已实现。
 
 ---
 
@@ -238,7 +238,7 @@ stateDiagram-v2
 
 ## 五、环境核验与实测记录（DP-P0）
 
-**核验日期**：2026-11-19（Asia/Shanghai） · **结论**：**DP-P0 出口未通过**（缺 `strace`、`tcpdump`，本轮未安装系统软件）。
+**核验日期**：初测 2026-11-19，宿主补测 2026-11-20（Asia/Shanghai） · **当前结论**：**DP-P0 出口已通过**（缺失工具已补齐；宿主采样及权限降级边界已实测）。以下第 1～4 小节保留 2026-11-19 历史事实，第 5 小节记录最新补测，历史失败不覆盖删除。
 
 ### 1. 工具链与宿主机实测结果
 
@@ -268,3 +268,42 @@ stateDiagram-v2
 - [初次 `/proc` 不可见的探测](verification/2026-11-19/container-probe-initial.json)
 - [内存限制与 OOM 完整结果](verification/2026-11-19/container-probe.json)
 - [一次性检查源程序](verification/2026-11-19/container_probe.py)（保留用于解释实测过程，不作为生产控制面或已完成通用预检脚本）
+
+### 5. 宿主权限与 OOM 补测（2026-11-20，第一阶段前置收尾）
+
+**本轮范围**：完成既定 `DP-P0` 环境前置核验和文档同步；`SDLC` 阶段一的范围/ADR 冻结成果保持不变。`DP-1.2`～`DP-1.5` 正式契约留在后续详细设计工作，尚未进入 `DP-P2` 编码。
+
+- **执行上下文已区分**：本轮宿主探针以 UID/GID `1000`、`CapEff=0` 运行，PID namespace 为 `pid:[4026531836]`；沙盒进程的 PID namespace 为 `pid:[4026533113]`。真实宿主可以读取 Docker 返回的 PID，不能再将历史沙盒 `ENOENT` 推断成宿主 `/proc` 全部不可读。上述 namespace 数字仅是本次观测值。
+- **工具链复核**：已有工具、Docker Engine `29.9.3` / API `1.56`、Compose `5.7.1` 均正常响应；本轮初次探针仍记录 `strace`、`tcpdump` 缺失。用户随后在本机完成安装，最终宿主复核确认 `strace 7.3`（包 `7.3-1`）、`tcpdump 4.99.7`（包 `4.99.7-2.1`），全部工具命令退出码为 0。最终结果追加至 `environment-final.json`，不覆盖初次缺失记录；代理未获取密码或修改 sudo 策略。
+- **宿主权限矩阵**（普通用户观测，未授予新增 Linux Capabilities）：
+
+  | 容器进程身份 | `/proc/<pid>/status` | `fd` | `net/tcp` | `cgroup` | cgroup v2 内存与事件计数 |
+  | :--- | :--- | :--- | :--- | :--- | :--- |
+  | root（`0:0`） | 可读 | `unavailable`，`EACCES` | 可读 | 可读 | 可读 |
+  | 同 UID（`1000:1000`） | 可读 | 可读 | 可读 | 可读 | 可读 |
+
+- **真实 OOM 与清理**：两组各采得 490 帧 `memory_samples`；均记录 Docker `oom` / `die` Events、最终 `OOMKilled=true` / `ExitCode=137`，且 `memory.events` 与 `memory.events.local` 的 `oom_kill` 均从 `0` 增至 `1`。两组最小容器启动/销毁与临时资源清理均通过。不可读 FD 与退出后的 `/proc` 明确记录 `unavailable` 和 errno，不填零。
+- **探针边界**：使用固定 digest 的 BusyBox，在 32 MiB / 禁 Swap / 无网络 / 只读根文件系统 / 全部丢弃容器 capabilities 的约束下触发真实 OOM。分配内存的子进程被内核杀死后，轻量父 shell 保留 2 秒以捕获 cgroup 事件，再以该子进程退出码退出；本结果不证明 PID 1 瞬亡时同样能采到末帧。10 ms 为请求采样间隔，490 帧仅为本次结果，不能外推固定频率或延迟保证。
+- **P0 实测运行权限基线**：宿主普通用户 UID `1000`、已有 Docker socket 访问权限、`CapEff=0`，不额外授予 Linux Capabilities；同 UID 容器的四项 `/proc` 可完整读取。root 容器的 FD 按 `ADR-013` 记为 `unavailable(EACCES)`，不会阻断已验证的 status / netns socket / cgroup 采样，也不宣称 root FD 可读。此处明确的是本机 P0 可行运行与降级边界，不新增“只支持同 UID 容器”的产品限制。若以后要求读取任意 root 容器 FD，须另行实测最小权限，不能借本次结果默认授予权限；额外 capabilities / `nsenter` 均未验收。
+- **阶段边界**：一次性 Docker CLI 探针不构成生产 Docker SDK、Demo、环形采样器或 `DP-P5` / `DP-P6` 验收；Compose 四组件兼容性、无损切流、SQLite 并发与 CI 均仍待对应阶段验证。
+- **清单双同步**：外部《运维开发-能力与项目补全纠偏清单.md》新增本轮阶段状态和证据指针；其功能总表仍全部未完成，与仓库细分进度粒度不同，不代表功能验收差异。
+
+**原始补测证据（只增不删）**：
+
+- [普通用户观测 root 容器](verification/2026-11-20/host-root-container.json)
+- [普通用户观测同 UID 容器](verification/2026-11-20/host-uid-aligned-container.json)
+- [本轮一次性宿主探针源码](verification/2026-11-20/host_probe.py)（拒绝覆盖同名证据文件；每次复测需使用新输出文件名）
+- [安装后工具、资源清理与 P0 出口最终复核](verification/2026-11-20/environment-final.json)
+- [本轮最终复核源程序](verification/2026-11-20/environment_verify.py)（保留用于解释验收过程，重新运行须使用新输出路径）
+
+**第一阶段前置收尾检查**：
+
+- [x] `ADR-001`～`ADR-014` 已冻结，本轮未改动任何已采纳 ADR。
+- [x] 2026-11-19 的 4 份原始机测证据与初始提交 `438dc1e` 一致；新增 2026-11-20 实测证据。
+- [x] 真实宿主普通用户 / root 容器与同 UID 容器的访问边界、cgroup OOM 增量已留证，测试容器已清理。
+- [x] 安装并验证 `strace -V`、`tcpdump --version` 退出码均为 0。
+- [x] 明确本机普通用户、零新增 capability 的采样基线；root FD / 退出后 `/proc` 按 `ADR-013` 诚实降级。
+- [x] 全部工具补齐后复核 `DP-P0` 出口，最终证据 `p0_gate_pass=true`。
+- [x] 仓库与外部清单已同步，第二阶段详细设计尚未开始。
+
+**提交后检查**：本次收尾提交须包含以上实测证据与状态更新，随后执行 `git status --porcelain` 核验干净 Git 基线；最终提交号与检查结果以本轮交付记录为准。
