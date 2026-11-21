@@ -1,0 +1,31 @@
+# Repository-relative Bash globs; one pattern per line, no shell evaluation.
+# Governance and evidence (existing evidence is also append-only on main).
+AGENTS.md
+CLAUDE.md
+.agents/protocols
+.agents/protocols/*
+.githooks
+.githooks/*
+docs/adr
+docs/adr/*
+docs/spec
+docs/spec/*
+docs/verification
+docs/verification/*
+
+# Shared contracts, dependencies, generated definitions and frozen assertions.
+go.mod
+go.sum
+contracts
+contracts/*
+internal/domain
+internal/domain/*
+internal/*/contracts.go
+internal/*/contracts_test.go
+*_contract_test.go
+internal/store/migrations
+internal/store/migrations/*
+config.example.yaml
+internal/wire/types.gen.go
+scripts/generate_wire.py
+scripts/validate_contracts.py

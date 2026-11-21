@@ -16,8 +16,9 @@
   - `internal/config` 严禁反向导入 `internal/deploy`、`internal/store`、`internal/docker`、`internal/api`。
   - `internal/store` 与 `internal/docker` 严禁反向导入 `internal/deploy`、`internal/api`。
   - 生产代码必须直连真实 Docker Engine SDK（`github.com/moby/moby/client`，禁止封装 CLI 或使用 Mock），严格遵守 7 态 10 边状态机、SQLite 4 张核心表（`sqlite_version() >= 3.51.3`，全连接启用 WAL 与 `busy_timeout >= 5000`）及 `ADR-002` Non-Goals 边界。
-- **受保护路径**：`ai/*` 分支严禁修改 `AGENTS.md`、`CLAUDE.md`、`.agents/protocols/`、`.githooks/`、`docs/adr/`（Append-Only，变更决策须新增 `Superseding` ADR 并经人工审批）、`docs/spec/` 及 `docs/verification/`（只增不删）。
-- **依赖与工作树隔离**：未经当前会话明确批准，禁止新增 `go.mod` 依赖，严禁使用 `@latest`。自阶段二起，所有研发改动必须在独立 `git worktree` 的 `ai/*` 分支推进；临时草稿仅放 `.scratch/`，不合入 `main`。
+- **受保护路径**：以 [.githooks/protected-paths](.githooks/protected-paths) 为准；所有非 `main` 分支（含 `ai/stage2-contracts`）及 detached HEAD 禁止提交受保护路径的任何变更。ADR 保持 Append-Only，证据只增不删。
+- **共享契约受控变更**：首次冻结与后续调整均须经人工验收，在主工作树 `main` 独立受控提交；候选准备与回同步见[协议 D](.agents/protocols/safe-exec-and-handoff.md)。严禁绕过门禁或随功能合并夹带契约变更。
+- **依赖与工作树隔离**：未经当前会话明确批准，禁止新增 `go.mod` 依赖，严禁使用 `@latest`。自阶段二起，普通研发在独立 `git worktree` 的 `ai/*` 分支推进；主工作树固定为 `main`，仅承接受控变更及已验收的集成。临时草稿仅放 `.scratch/`，不合入 `main`。
 - **阶段与单一进度源**：统一遵循 SDLC 流程（见 [ADR-018](docs/adr/0018-sdlc-only-document-structure.md)）。`README.md` 仅标识当前阶段；交付状态仅在当前阶段文档维护，并关联 `docs/verification/` 中的实测证据。
 
 ## 3. 核心工程纪律

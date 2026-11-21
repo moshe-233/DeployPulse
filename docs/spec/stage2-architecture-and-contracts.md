@@ -104,7 +104,7 @@ SQLite 数据库严格限定为 4 张核心业务表：`services`、`deployments
 
 **阶段二出口条件**：上表所列契约产物全部落盘且通过编译/校验，无阻碍编码的设计冲突，需求与验收场景可完整追溯，并经人工审查通过后方可进入阶段三（注：阶段二契约编译通过仅代表设计就绪，不代表业务功能已完成）。
 
-**阶段三实现交接次序**：先冻结共享领域类型及配置、存储、接入契约，再按依赖关系推进适配层与核心编排。共享契约锁定后，`internal/docker`、`demo-app` 与 `deploy/` 基础设施可按互不重叠的写集合并行开发；`internal/deploy`、`internal/nginx` 与 `internal/rollback` 的编排接缝则先行串行联调确认。
+**阶段三实现交接次序**：共享领域类型及配置、存储、接入契约须按[协议 D](../../.agents/protocols/safe-exec-and-handoff.md)经人工验收并受控提交至 `main` 后方可冻结，再按依赖关系推进适配层与核心编排。共享契约锁定后，`internal/docker`、`demo-app` 与 `deploy/` 基础设施可按互不重叠的写集合并行开发；`internal/deploy`、`internal/nginx` 与 `internal/rollback` 的编排接缝则先行串行联调确认。
 
 ## 官方技术参考与验证边界
 

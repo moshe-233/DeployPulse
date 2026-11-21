@@ -33,7 +33,9 @@ class PreCommitTests(unittest.TestCase):
         self.git("commit", "-qm", "baseline")
         self.hooks = self.root / "hooks"
         self.hooks.mkdir()
-        shutil.copy2(HOOK, self.hooks / "pre-commit")
+        for path in HOOK.parent.iterdir():
+            if path.is_file():
+                shutil.copy2(path, self.hooks / path.name)
         self.git("config", "core.hooksPath", str(self.hooks))
 
     def git(self, *args, check=True):
@@ -105,6 +107,132 @@ class PreCommitTests(unittest.TestCase):
         self.ai_branch()
         self.write("AGENTS.md.example", "not a control file\n")
         self.commit(blocked=False)
+
+    def test_shared_contract_paths_blocked(self):
+        self.ai_branch()
+        paths = (
+            "go.mod", "go.sum", "internal/domain/types.go",
+            "internal/api/contracts.go", "internal/config/contracts.go",
+            "internal/config/contracts_test.go", "internal/api/http_contract_test.go",
+            "internal/store/migrations/0001_initial.sql", "contracts/openapi.json",
+            "contracts/tests/test_schemas.py", "config.example.yaml",
+            "internal/wire/types.gen.go", "scripts/generate_wire.py",
+            "scripts/validate_contracts.py",
+        )
+        for path in paths:
+            with self.subTest(path=path):
+                self.write(path, "candidate contract\n")
+                self.commit(blocked=True)
+                # Remove only this disposable fixture before testing the next path.
+                self.git("rm", "-f", "--", path)
+
+    def test_contract_changes_blocked_including_rename_and_type(self):
+        path = "internal/config/contracts.go"
+        self.write(path, "frozen\n")
+        self.commit(blocked=False)
+        self.ai_branch()
+        target = self.repo / path
+        self.write(path, "changed\n")
+        self.commit(blocked=True)
+        target.unlink()
+        self.commit(blocked=True)
+        target.symlink_to("../example.txt")
+        self.commit(blocked=True)
+        target.unlink()
+        self.write(path, "frozen\n")
+        self.git("add", path)
+        self.git("mv", path, "internal/config/renamed.go")
+        self.commit(blocked=True)
+
+    def test_contract_rename_in_blocked(self):
+        self.ai_branch()
+        (self.repo / "internal/api").mkdir()
+        self.git("mv", "internal/example.txt", "internal/api/contracts.go")
+        self.commit(blocked=True)
+
+    def test_stage_two_has_no_contract_exemption(self):
+        self.git("switch", "-qc", "ai/stage2-contracts")
+        self.write("go.mod", "module example.invalid/test\n")
+        self.commit(blocked=True)
+
+    def test_other_branch_prefix_has_no_exemption(self):
+        self.git("switch", "-qc", "feature/test")
+        self.write("AGENTS.md", "changed\n")
+        self.commit(blocked=True)
+
+    def test_detached_contract_change_blocked(self):
+        self.git("switch", "--detach", "-q")
+        self.write("internal/config/contracts.go", "changed\n")
+        self.commit(blocked=True)
+
+    def test_config_implementation_and_ordinary_tests_allowed(self):
+        self.ai_branch()
+        self.write("internal/config/loader.go", "implementation\n")
+        self.write("internal/config/loader_test.go", "ordinary tests\n")
+        self.commit(blocked=False)
+
+    def test_main_contract_commit_allowed(self):
+        self.write("internal/config/contracts.go", "human reviewed contract\n")
+        self.commit(blocked=False)
+
+    def test_missing_protection_list_fails_closed(self):
+        (self.hooks / "protected-paths").unlink(missing_ok=True)
+        self.ai_branch()
+        self.write("internal/example.txt", "change\n")
+        self.commit(blocked=True)
+
+    def prepare_legacy_contract_branch(self):
+        # Simulate commits made before contract protection existed, without bypass flags.
+        base = self.git("rev-parse", "HEAD").stdout.strip()
+        self.write("internal/config/contracts.go", "legacy candidate\n")
+        self.commit(blocked=False)
+        self.git("branch", "-m", "main", "ai/legacy")
+        self.write("internal/legacy.txt", "ordinary latest commit\n")
+        self.commit(blocked=False)
+        self.git("switch", "-qc", "main", base)
+        self.write("internal/main.txt", "main implementation\n")
+        self.commit(blocked=False)
+
+    def test_main_automatic_merge_cannot_import_contracts(self):
+        self.prepare_legacy_contract_branch()
+        before = self.git("rev-parse", "HEAD").stdout
+        result = self.git("merge", "--no-ff", "-m", "merge legacy", "ai/legacy", check=False)
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("[BLOCKED]", result.stderr)
+        self.assertEqual(self.git("rev-parse", "HEAD").stdout, before)
+
+    def test_main_manual_merge_cannot_import_contracts(self):
+        self.prepare_legacy_contract_branch()
+        self.git("merge", "--no-ff", "--no-commit", "ai/legacy")
+        self.commit(blocked=True)
+
+    def test_main_ordinary_merge_allowed(self):
+        self.ai_branch()
+        self.write("internal/example.txt", "implementation\n")
+        self.commit(blocked=False)
+        self.git("switch", "-q", "main")
+        self.git("merge", "--no-ff", "-m", "merge implementation", "ai/review-test")
+
+    def test_integration_check_rejects_staged_contract_on_main(self):
+        self.write("internal/config/contracts.go", "unapproved candidate\n")
+        self.git("add", "-A")
+        result = subprocess.run([str(self.hooks / "pre-commit"), "--check-integration"],
+                                cwd=self.repo, env=self.env, text=True, capture_output=True)
+        self.assertNotEqual(result.returncode, 0, result.stderr)
+        self.assertIn("[BLOCKED]", result.stderr)
+
+    def test_rebase_onto_approved_main_preserves_contract(self):
+        self.ai_branch()
+        self.write("internal/example.txt", "implementation\n")
+        self.commit(blocked=False)
+        self.git("switch", "-q", "main")
+        self.write("internal/config/contracts.go", "approved contract\n")
+        self.commit(blocked=False)
+        self.git("switch", "-q", "ai/review-test")
+        self.git("rebase", "main")
+        self.assertEqual(self.git("show", "HEAD:internal/config/contracts.go").stdout,
+                         "approved contract\n")
+        self.assertEqual(self.git("diff", "main", "--", "internal/config/contracts.go").stdout, "")
 
     def test_main_control_edit_allowed(self):
         self.write("AGENTS.md", "human reviewed update\n")

@@ -5,6 +5,7 @@
 - **作用范围**：正式代码契约、常驻规约、任务协议、Git 门禁钩子与独立工作树
 - **关联决策**：[ADR-001](0001-baseline-and-evidence.md)、[ADR-017](0017-repository-local-progress-source.md)、[ADR-018](0018-sdlc-only-document-structure.md)（[ADR-016](0016-review-gates-and-nondestructive-recovery.md) 仍为 `Proposed`）
 - **不可变声明**：本文档遵循 Append-Only 原则；后续若需调整裁决，须新增 `Superseding` ADR 并经人工审批。
+- **后续决策**：[ADR-019](0019-human-controlled-shared-contract-changes.md) 已获人工验收，替代第 4 项的路径提交边界并补充第 6 项的合并检查；其余决策保持有效。
 
 ## 背景与依据
 

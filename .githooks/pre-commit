@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Detached HEAD is valid; other Git errors must not silently disable the gate.
+# Detached HEAD has the same contract restrictions as development branches.
 if branch=$(git symbolic-ref --quiet HEAD); then
   :
 else
@@ -10,6 +10,34 @@ else
     exit "$result"
   fi
   branch=DETACHED
+fi
+
+check_integration=0
+if [[ "$#" -eq 1 && "$1" == --check-integration ]]; then
+  check_integration=1
+elif [[ "$#" -ne 0 ]]; then
+  echo "[BLOCKED] Usage: pre-commit [--check-integration]" >&2
+  exit 1
+fi
+# Also cover a manual git commit after git merge --no-commit.
+merge_head=$(git rev-parse --git-path MERGE_HEAD)
+if [[ -f "$merge_head" ]]; then
+  check_integration=1
+fi
+
+hook_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+if [[ ! -r "$hook_dir/protected-paths" ]]; then
+  echo "[BLOCKED] Cannot read the protected-paths inventory." >&2
+  exit 1
+fi
+patterns=()
+while IFS= read -r pattern || [[ -n "$pattern" ]]; do
+  [[ -z "$pattern" || "$pattern" == \#* ]] && continue
+  patterns+=("$pattern")
+done < "$hook_dir/protected-paths"
+if [[ "${#patterns[@]}" -eq 0 ]]; then
+  echo "[BLOCKED] Empty protected-paths inventory." >&2
+  exit 1
 fi
 
 # NUL delimiters preserve Unicode, whitespace and newlines. Disabling rename
@@ -28,13 +56,15 @@ while IFS= read -r -d '' status; do
     echo "[BLOCKED] Incomplete staged path record." >&2
     exit 1
   fi
-  if [[ "$branch" == refs/heads/ai/* ]]; then
-    case "$path" in
-      AGENTS.md|CLAUDE.md|.agents/protocols|.agents/protocols/*|.githooks|.githooks/*|docs/adr|docs/adr/*|docs/spec|docs/spec/*|docs/verification|docs/verification/*)
+  if [[ "$branch" != refs/heads/main || "$check_integration" -eq 1 ]]; then
+    for pattern in "${patterns[@]}"; do
+      # The unquoted RHS is intentionally a glob, never executable shell code.
+      if [[ "$path" == $pattern ]]; then
         printf '[BLOCKED] Protected path on branch %q: %q\n' "$branch" "$path" >&2
         blocked=1
-        ;;
-    esac
+        break
+      fi
+    done
   fi
   # Every change to existing evidence is forbidden, including file-type changes.
   if [[ "$path" == docs/verification/* && "$status" != A ]]; then
@@ -44,6 +74,6 @@ while IFS= read -r -d '' status; do
 done < "$changes"
 
 if [[ "$blocked" -ne 0 ]]; then
-  echo "Preserve existing work; submit control changes for human review and add evidence in new files." >&2
+  echo "Preserve work; propose a patch for human acceptance and a separate main commit. See protocol D. Existing evidence is append-only." >&2
 fi
 exit "$blocked"

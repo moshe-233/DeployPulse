@@ -11,7 +11,7 @@
 
 ## 决策索引表
 
-以下 ADR 记录日期均为 `2026-11-20`。各文末标注的“未实测边界”对应记录当日基线，最新交付进展请查阅当前阶段文档。
+各 ADR 的记录日期以正文为准。各文末标注的“未实测边界”对应记录当日基线，最新交付进展请查阅当前阶段文档。
 
 | 编号 | 文档链接 | 议题 | 状态 | 影响范围 | 核心决策摘要 |
 | :---: | :--- | :--- | :---: | :--- | :--- |
@@ -33,3 +33,4 @@
 | **ADR-016** | [0016-review-gates-and-nondestructive-recovery.md](0016-review-gates-and-nondestructive-recovery.md) | 审查提案 | `Proposed` | 待实现测试策略 | 关于 `acceptance_pending` 构建标签隔离与测试清单的提案（待阶段二人工裁决）；现行非破坏性恢复与合并纪律已纳入 ADR-015/018 |
 | **ADR-017** | [0017-repository-local-progress-source.md](0017-repository-local-progress-source.md) | 台账治理 | `Accepted` | 进度与实证边界 | 以仓内 SDLC 文档与 `docs/verification/` 实测证据作为唯一协作依据，当前阶段文档维护唯一交付状态表 |
 | **ADR-018** | [0018-sdlc-only-document-structure.md](0018-sdlc-only-document-structure.md) | 文档结构 | `Accepted` | 生命周期 / 文档职责 | 按 SDLC 组织仓内文档：`README` 负责导航，阶段一维护需求与验收，阶段二维护架构设计与契约状态 |
+| **ADR-019** | [0019-human-controlled-shared-contract-changes.md](0019-human-controlled-shared-contract-changes.md) | 共享契约受控流 | `Accepted` | 路径门禁 / 人工验收 | 扩展共享契约保护，统一主工作树受控提交入口 |

@@ -4,6 +4,16 @@
 2. **工作树物理隔离**：严禁在同一个 Git 工作树（working tree）中并行运行多个带写权限的 Agent。每个并发写任务必须在独立的 `git worktree` 中执行（如 `git worktree add ../wt-<task> -b ai/<task>`）。
 3. **跨会话交接卡**：跨会话交接时，在 `.agent/HANDOFF.md`（已由 `.gitignore` 忽略，不进 `main`）中仅记录五项核心信息：`基础提交号 (Base Commit)`、`已验证通过的命令及退出码 (Verified Commands & Exit Codes)`、`已修改文件清单 (Modified Files)`、`已知脆弱区域 (Known Fragile Areas)`、`下一步可证伪目标 (Next Falsifiable Objective)`。
 
+## 共享契约受控变更
+
+共享定义与普通实现分开存放；新增或迁移共享定义时同步更新[保护清单](../../.githooks/protected-paths)。首次冻结与后续变更均按以下三步执行：
+
+1. **提出候选**：确认确需改约后，提供基于 `main` SHA 的完整差异（含新增文件）、修改原因、影响及验证结果；候选补丁保存在任务 `.scratch/`，不提交到开发分支。涉及兼容性、数据迁移或冻结断言时补充相应说明；独立工作可继续。
+2. **验收与提交**：人工明确批准后，在主工作树 `main` 仅应用已批准差异，适用检查全绿后独立提交；仅获暂存授权时不得提交。只有候选内容、影响或验证结论实质变化时才重新验收，无关主线变化不重复审批。
+3. **同步与复验**：保留补丁与证据，仅清理本任务的候选差异，在干净任务工作树中用 `git rebase main` 同步；核对受保护文件与 `main` 一致并复验。契约冲突或旧分支含契约提交时停止自动处理，交人工确认。
+
+钩子只限制提交，不能代替人工验收；快进与变基不保证触发钩子，功能合并须按下节验证。
+
 ## 候选合并验证与安全清场
 
 自阶段二起，人工主终端按以下流程创建分支、验证候选合并树并完成清场（将 `task-name` 替换为实际任务名）。任何一步失败均须停止后续步骤，保留现场排查。
@@ -14,6 +24,7 @@
 
 ```bash
 git worktree add ../DeployPulse-wt-task-name -b ai/task-name main
+git config extensions.worktreeConfig true
 git -C ../DeployPulse-wt-task-name config --worktree core.hooksPath .githooks
 ```
 
@@ -29,12 +40,12 @@ git status --porcelain=v1 -uall --ignored=matching
 
 ### 3. 生成候选合并树并执行门禁验证
 
-先执行无提交合并（`--no-commit`），在实际候选合并结果上核对变更范围并运行测试（Go 命令自 `go.mod` 落盘起生效）：
+检查整个候选合并树相对当前 `main` 的暂存差异；受保护路径须零差异，否则停止合并并转入受控流。Go 命令自 `go.mod` 落盘起生效：
 
 ```bash
 git merge --no-ff --no-commit ai/task-name
 git diff --cached --stat
-git diff --cached -- AGENTS.md CLAUDE.md docs/ .agents/ .githooks/
+.githooks/pre-commit --check-integration
 
 python3 .githooks/tests/test_pre_commit.py -v
 go vet ./...
@@ -52,7 +63,7 @@ bash scripts/e2e_drill.sh
 
 ### 4. 人工审查、提交合并与工作树清场
 
-完成受保护路径、`Modified Assertions`、状态机/锁/资源释放及[协议 C](audit-and-harden.md) 人工审查后，提交合并并验证两边工作树状态：
+完成受保护路径、`Modified Assertions`、状态机/锁/资源释放及[协议 C](audit-and-harden.md) 人工审查后，提交合并并验证两边工作树状态；候选内容变化须重新验证：
 
 ```bash
 git commit

@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Automatic merges use a separate Git hook; apply the same candidate-tree gate.
+exec "$(dirname -- "${BASH_SOURCE[0]}")/pre-commit" --check-integration
