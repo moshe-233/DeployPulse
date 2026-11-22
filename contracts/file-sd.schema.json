@@ -1,0 +1,55 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Direct container scrape targets",
+  "type": "array",
+  "items": {
+    "type": "object",
+    "properties": {
+      "targets": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "pattern": "^(?:[0-9]{1,3}\\.){3}[0-9]{1,3}:[0-9]{1,5}$"
+        },
+        "minItems": 1,
+        "maxItems": 1
+      },
+      "labels": {
+        "type": "object",
+        "properties": {
+          "service": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]{0,62}$"
+          },
+          "deploy_id": {
+            "type": "string",
+            "pattern": "^d_[0-9a-f]{32}$"
+          },
+          "version": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$"
+          },
+          "slot": {
+            "type": "string",
+            "enum": [
+              "blue",
+              "green"
+            ]
+          }
+        },
+        "required": [
+          "service",
+          "deploy_id",
+          "version",
+          "slot"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "required": [
+      "targets",
+      "labels"
+    ],
+    "additionalProperties": false
+  }
+}

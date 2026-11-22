@@ -1,0 +1,738 @@
+{
+  "schema_version": 1,
+  "purpose": "Verification design only. execution values are evidence categories, not delivery progress; stage-two official ledger remains docs/spec/stage2-architecture-and-contracts.md.",
+  "scenario_aliases": {
+    "S5": [
+      "S5a",
+      "S5b"
+    ],
+    "S8a/b": [
+      "S8a",
+      "S8b"
+    ],
+    "S9b/e": [
+      "S9b",
+      "S9e"
+    ],
+    "S10e/df": [
+      "S10e",
+      "S10-dual-fail"
+    ],
+    "S11a/b": [
+      "S11a",
+      "S11b"
+    ]
+  },
+  "scenarios": [
+    {
+      "id": "S1",
+      "owner": "deploy/nginx",
+      "source": "docs/spec/stage1-scope-and-acceptance.md#验收场景矩阵s1s13",
+      "adrs": [
+        "003",
+        "007"
+      ],
+      "injection_point": "50+ HTTP/1.1 clients, >=10% 2s requests, >=60s, >=5000 requests, blue(v1)->green(v2)->blue(v3)",
+      "assertions": [
+        "502=0; all non_200=0; conn_error=0; timeout=0",
+        "At least two complete switches; responses carry only old/new expected tuple",
+        "T1,T3,T5,T7,T9; stable points at latest successful row; failures reset"
+      ],
+      "required_evidence": [
+        "request-level timestamp/status/version log",
+        "Nginx worker generations, config manifests and traffic probes",
+        "DB snapshots and Prometheus target identities"
+      ],
+      "target_gate": "stage4_real_stack",
+      "execution": "not_executed",
+      "test_policy": "D03: design only; add executable regression with stage-three implementation, RED then GREEN; never t.Skip, unconditional TODO failure or unapproved acceptance_pending tag"
+    },
+    {
+      "id": "S2",
+      "owner": "deploy/config/observability",
+      "source": "docs/spec/stage1-scope-and-acceptance.md#验收场景矩阵s1s13",
+      "adrs": [
+        "005",
+        "007",
+        "009"
+      ],
+      "injection_point": "Three probe_fail deployments; inject one failed check midway in consecutive successes",
+      "assertions": [
+        "Success threshold resets on each failure",
+        "T6 only cleans this deploy target/container; old target/container/traffic preserved",
+        "consecutive_failures=0; CLOSED"
+      ],
+      "required_evidence": [
+        "probe attempt log",
+        "before/after containers and file_sd targets",
+        "DB snapshots"
+      ],
+      "target_gate": "stage4_real_stack",
+      "execution": "not_executed",
+      "test_policy": "D03: design only; add executable regression with stage-three implementation, RED then GREEN; never t.Skip, unconditional TODO failure or unapproved acceptance_pending tag"
+    },
+    {
+      "id": "S3",
+      "owner": "deploy/rollback/observability",
+      "source": "docs/spec/stage1-scope-and-acceptance.md#验收场景矩阵s1s13",
+      "adrs": [
+        "005",
+        "007",
+        "008",
+        "010"
+      ],
+      "injection_point": "Observe slow under load with inequality B enforced",
+      "assertions": [
+        "P99 alert matches current deploy identity",
+        "Report durable before cleanup",
+        "T10 single transaction: failed original + PENDING auto rollback + lock rebind; no unlocked gap",
+        "Rollback full seven-state path to v1; failures=1 after successful rollback"
+      ],
+      "required_evidence": [
+        "Prometheus query series and Alertmanager delivery",
+        "canonical report JSON/Markdown",
+        "transaction trace/DB snapshots and request log"
+      ],
+      "target_gate": "stage4_real_stack",
+      "execution": "not_executed",
+      "test_policy": "D03: design only; add executable regression with stage-three implementation, RED then GREEN; never t.Skip, unconditional TODO failure or unapproved acceptance_pending tag"
+    },
+    {
+      "id": "S4",
+      "owner": "deploy/rollback/observability",
+      "source": "docs/spec/stage1-scope-and-acceptance.md#验收场景矩阵s1s13",
+      "adrs": [
+        "005",
+        "007",
+        "008",
+        "010"
+      ],
+      "injection_point": "Observe error_5xx under load with inequality B enforced",
+      "assertions": [
+        "5xx alert matches current deploy identity; zero request delta is FAIL",
+        "Report durable before cleanup",
+        "T10 single transaction: failed original + PENDING auto rollback + lock rebind; no unlocked gap",
+        "Rollback full seven-state path to v1; failures=1 after successful rollback"
+      ],
+      "required_evidence": [
+        "Prometheus query series and Alertmanager delivery",
+        "canonical report JSON/Markdown",
+        "transaction trace/DB snapshots and request log"
+      ],
+      "target_gate": "stage4_real_stack",
+      "execution": "not_executed",
+      "test_policy": "D03: design only; add executable regression with stage-three implementation, RED then GREEN; never t.Skip, unconditional TODO failure or unapproved acceptance_pending tag"
+    },
+    {
+      "id": "S5a",
+      "owner": "docker/observability/rollback",
+      "source": "docs/spec/stage1-scope-and-acceptance.md#验收场景矩阵s1s13",
+      "adrs": [
+        "002",
+        "006",
+        "013"
+      ],
+      "injection_point": "32MiB no-swap container, real page-touch OOM during OBSERVING",
+      "assertions": [
+        "OOMKilled=true; ExitCode=137; trigger_source=docker_oom",
+        "frames>=1 under readable proc; memory.events distinct from memory.events.local; tcp netns declared",
+        "logs<=200 lines; report+DB before container deletion; auto rollback during window",
+        "Record actual memory.current and observed memory.max (including max/unavailable distinction), never configured limit substituted",
+        "Block Inspect intentionally and prove Freeze completed first with no pre-event frame eviction"
+      ],
+      "required_evidence": [
+        "kernel/cgroup counters and real SDK inspect/events",
+        "report JSON/Markdown",
+        "ordered operation trace"
+      ],
+      "target_gate": "stage4_real_stack",
+      "execution": "not_executed",
+      "test_policy": "D03: design only; add executable regression with stage-three implementation, RED then GREEN; never t.Skip, unconditional TODO failure or unapproved acceptance_pending tag"
+    },
+    {
+      "id": "S5b",
+      "owner": "docker/observability",
+      "source": "docs/spec/stage1-scope-and-acceptance.md#验收场景矩阵s1s13",
+      "adrs": [
+        "006",
+        "013"
+      ],
+      "injection_point": "Unplanned external SIGKILL(exit137,OOMKilled=false), panic(exit2), and clean exit0 during OBSERVING",
+      "assertions": [
+        "All three are classified docker_die, never docker_oom; planned TERM remains excluded by lifecycle intent",
+        "Evidence durable before delete; eligible T10 rollback once"
+      ],
+      "required_evidence": [
+        "real inspect, event stream and logs",
+        "reports and DB rows"
+      ],
+      "target_gate": "stage4_real_stack",
+      "execution": "not_executed",
+      "test_policy": "D03: design only; add executable regression with stage-three implementation, RED then GREEN; never t.Skip, unconditional TODO failure or unapproved acceptance_pending tag"
+    },
+    {
+      "id": "S6",
+      "owner": "nginx/deploy",
+      "source": "docs/spec/stage1-scope-and-acceptance.md#验收场景矩阵s1s13",
+      "adrs": [
+        "007",
+        "011"
+      ],
+      "injection_point": "Old 20s request exceeds 15s drain timeout while Nginx worker shutdown timeout is disabled",
+      "assertions": [
+        "At timeout old in-flight>0 OR old worker alive independent of host proc",
+        "No SIGKILL; old request naturally returns200 while the control plane records the drain boundary",
+        "active_slot=new; stable unchanged; T8 FAILED(drain_timeout_in_flight); failures+1; lock released",
+        "status warns old residual and no observation protection; later target-slot admission refuses occupied slot",
+        "T8 persists confirmed-traffic switched_at and NULL observation_deadline; after restart stale events ignored and fresh events only leave unobserved_active evidence"
+      ],
+      "required_evidence": [
+        "request lifetime and worker timeout configuration",
+        "container signal/event trace",
+        "DB/status output and direct old metrics"
+      ],
+      "target_gate": "stage4_real_stack",
+      "execution": "not_executed",
+      "test_policy": "D03: design only; add executable regression with stage-three implementation, RED then GREEN; never t.Skip, unconditional TODO failure or unapproved acceptance_pending tag"
+    },
+    {
+      "id": "S7a",
+      "owner": "observability",
+      "source": "docs/spec/stage1-scope-and-acceptance.md#验收场景矩阵s1s13",
+      "adrs": [
+        "005",
+        "013"
+      ],
+      "injection_point": "No business traffic during OBSERVING",
+      "assertions": [
+        "traffic_observed=false; p99=null/unavailable, never fake0ms",
+        "NaN does not fire latency/error alerts"
+      ],
+      "required_evidence": [
+        "query response and report",
+        "alert delivery absence with query timing"
+      ],
+      "target_gate": "stage4_real_stack",
+      "execution": "not_executed",
+      "test_policy": "D03: design only; add executable regression with stage-three implementation, RED then GREEN; never t.Skip, unconditional TODO failure or unapproved acceptance_pending tag"
+    },
+    {
+      "id": "S7b",
+      "owner": "api/rollback",
+      "source": "docs/spec/stage1-scope-and-acceptance.md#验收场景矩阵s1s13",
+      "adrs": [
+        "005",
+        "006",
+        "013"
+      ],
+      "injection_point": "resolved, old deploy/version/slot, startsAt<switched_at",
+      "assertions": [
+        "All ignored with HTTP200 per-item summary",
+        "No state/counter/lock changes"
+      ],
+      "required_evidence": [
+        "raw validated webhook fixtures",
+        "HTTP responses and DB diff"
+      ],
+      "target_gate": "stage4_real_stack",
+      "execution": "not_executed",
+      "test_policy": "D03: design only; add executable regression with stage-three implementation, RED then GREEN; never t.Skip, unconditional TODO failure or unapproved acceptance_pending tag"
+    },
+    {
+      "id": "S7c",
+      "owner": "store/rollback",
+      "source": "docs/spec/stage1-scope-and-acceptance.md#验收场景矩阵s1s13",
+      "adrs": [
+        "006",
+        "009",
+        "010"
+      ],
+      "injection_point": "Duplicate alerts + real oom/die within500ms; restart/replay",
+      "assertions": [
+        "One observation dedup key; only one T10 wins CAS",
+        "COUNT(auto rollback rollback_of=D2)=1; failures+1 exactly",
+        "No incident duplicate amplification after restart"
+      ],
+      "required_evidence": [
+        "concurrent source delivery trace",
+        "DB unique keys and CAS rowcounts",
+        "real reports"
+      ],
+      "target_gate": "stage4_real_stack",
+      "execution": "not_executed",
+      "test_policy": "D03: design only; add executable regression with stage-three implementation, RED then GREEN; never t.Skip, unconditional TODO failure or unapproved acceptance_pending tag"
+    },
+    {
+      "id": "S8a",
+      "owner": "observability",
+      "source": "docs/spec/stage1-scope-and-acceptance.md#验收场景矩阵s1s13",
+      "adrs": [
+        "002",
+        "013"
+      ],
+      "injection_point": "Inject proc ENOENT/EACCES at collector boundary",
+      "assertions": [
+        "No panic; capture status=unavailable and nonempty actual reason",
+        "Value absent/null, never0; does not block rollback"
+      ],
+      "required_evidence": [
+        "collector error trace",
+        "JSON/Markdown assertions and rollback terminal state"
+      ],
+      "target_gate": "stage4_real_stack",
+      "execution": "not_executed",
+      "test_policy": "D03: design only; add executable regression with stage-three implementation, RED then GREEN; never t.Skip, unconditional TODO failure or unapproved acceptance_pending tag"
+    },
+    {
+      "id": "S8b",
+      "owner": "observability",
+      "source": "docs/spec/stage1-scope-and-acceptance.md#验收场景矩阵s1s13",
+      "adrs": [
+        "002",
+        "013"
+      ],
+      "injection_point": "Exit<200ms before first sampler tick",
+      "assertions": [
+        "frames=0; last_sample=null; reason=container_exited_before_first_sample",
+        "No fake frame; no panic or rollback stall"
+      ],
+      "required_evidence": [
+        "container lifespan and event time",
+        "reports and state trace"
+      ],
+      "target_gate": "stage4_real_stack",
+      "execution": "not_executed",
+      "test_policy": "D03: design only; add executable regression with stage-three implementation, RED then GREEN; never t.Skip, unconditional TODO failure or unapproved acceptance_pending tag"
+    },
+    {
+      "id": "S9a",
+      "owner": "rollback/store",
+      "source": "docs/spec/stage1-scope-and-acceptance.md#验收场景矩阵s1s13",
+      "adrs": [
+        "009"
+      ],
+      "injection_point": "now-last_rollback_at<cooldown with a new OBSERVING fault",
+      "assertions": [
+        "Report persists; failures+1",
+        "No auto rollback; open immediately if increment reaches threshold"
+      ],
+      "required_evidence": [
+        "clock inputs",
+        "DB and canonical report"
+      ],
+      "target_gate": "stage4_real_stack",
+      "execution": "not_executed",
+      "test_policy": "D03: design only; add executable regression with stage-three implementation, RED then GREEN; never t.Skip, unconditional TODO failure or unapproved acceptance_pending tag"
+    },
+    {
+      "id": "S9b",
+      "owner": "api/store",
+      "source": "docs/spec/stage1-scope-and-acceptance.md#验收场景矩阵s1s13",
+      "adrs": [
+        "009"
+      ],
+      "injection_point": "Three qualifying failures then CLI/webhook deploy under OPEN",
+      "assertions": [
+        "OPEN with opened_at; regular requests423 before admission; deployments delta0",
+        "Manual rollback allowed but remains OPEN"
+      ],
+      "required_evidence": [
+        "HTTP audit and DB row/counter snapshots"
+      ],
+      "target_gate": "stage4_real_stack",
+      "execution": "not_executed",
+      "test_policy": "D03: design only; add executable regression with stage-three implementation, RED then GREEN; never t.Skip, unconditional TODO failure or unapproved acceptance_pending tag"
+    },
+    {
+      "id": "S9c",
+      "owner": "rollback/docker",
+      "source": "docs/spec/stage1-scope-and-acceptance.md#验收场景矩阵s1s13",
+      "adrs": [
+        "008",
+        "009"
+      ],
+      "injection_point": "No stable baseline OR missing local stable image at OBSERVING fault",
+      "assertions": [
+        "Evidence persists before original FAILED and OPEN; no new rollback retry",
+        "Exercise both empty stable baseline and deleted local stable image independently; circuit_opened_at is non-null"
+      ],
+      "required_evidence": [
+        "SDK image inspect error",
+        "report and DB snapshots"
+      ],
+      "target_gate": "stage4_real_stack",
+      "execution": "not_executed",
+      "test_policy": "D03: design only; add executable regression with stage-three implementation, RED then GREEN; never t.Skip, unconditional TODO failure or unapproved acceptance_pending tag"
+    },
+    {
+      "id": "S9d",
+      "owner": "deploy/store",
+      "source": "docs/spec/stage1-scope-and-acceptance.md#验收场景矩阵s1s13",
+      "adrs": [
+        "008",
+        "009",
+        "013"
+      ],
+      "injection_point": "v1(H1),v2(H2) succeeded, then manual rollback",
+      "assertions": [
+        "Original v2 remains SUCCEEDED",
+        "Choose earlier distinct H1; verify tag digest and start by immutable digest",
+        "New manual rollback full seven-state path; stable_deploy_id=new rollback ID",
+        "No earlier eligible artifact => explicit error, no self-restart"
+      ],
+      "required_evidence": [
+        "history target query",
+        "SDK inspect/create",
+        "DB success/empty-history cases"
+      ],
+      "target_gate": "stage4_real_stack",
+      "execution": "not_executed",
+      "test_policy": "D03: design only; add executable regression with stage-three implementation, RED then GREEN; never t.Skip, unconditional TODO failure or unapproved acceptance_pending tag"
+    },
+    {
+      "id": "S9e",
+      "owner": "api/rollback",
+      "source": "docs/spec/stage1-scope-and-acceptance.md#验收场景矩阵s1s13",
+      "adrs": [
+        "009"
+      ],
+      "injection_point": "Wait beyond cooldown under OPEN then unlock",
+      "assertions": [
+        "No timed half-open; still OPEN",
+        "unlock clears failures/circuit_opened_at and CLOSED; stable unchanged",
+        "unlock idempotent when CLOSED; live lock conflict per D05"
+      ],
+      "required_evidence": [
+        "wall clock/test clock trace",
+        "HTTP replies and DB snapshots"
+      ],
+      "target_gate": "stage4_real_stack",
+      "execution": "not_executed",
+      "test_policy": "D03: design only; add executable regression with stage-three implementation, RED then GREEN; never t.Skip, unconditional TODO failure or unapproved acceptance_pending tag"
+    },
+    {
+      "id": "S9f",
+      "owner": "deploy/rollback",
+      "source": "docs/spec/stage1-scope-and-acceptance.md#验收场景矩阵s1s13",
+      "adrs": [
+        "008",
+        "010"
+      ],
+      "injection_point": "Fail auto rollback separately in PENDING,BUILDING,PRECHECKING,SWITCHING,OBSERVING",
+      "assertions": [
+        "All five legal failure edges OPEN and release owned lock",
+        "COUNT(rollback_of=current auto rollback)=0; no recursive executor",
+        "Manual rollback failures also never create auto rollback"
+      ],
+      "required_evidence": [
+        "five test traces and DB snapshots"
+      ],
+      "target_gate": "stage4_real_stack",
+      "execution": "not_executed",
+      "test_policy": "D03: design only; add executable regression with stage-three implementation, RED then GREEN; never t.Skip, unconditional TODO failure or unapproved acceptance_pending tag"
+    },
+    {
+      "id": "S10a",
+      "owner": "deploy/store",
+      "source": "docs/spec/stage1-scope-and-acceptance.md#验收场景矩阵s1s13",
+      "adrs": [
+        "010",
+        "012"
+      ],
+      "injection_point": "kill-9 in each PENDING/BUILDING/PRECHECKING including just-after-T10 handover",
+      "assertions": [
+        "Cleanup only current deployment new resources; old traffic intact",
+        "FAILED(interrupted_by_restart), owned lock released",
+        "Interrupted auto rollback directly OPEN"
+      ],
+      "required_evidence": [
+        "kill checkpoint and startup log",
+        "DB/container/target snapshots"
+      ],
+      "target_gate": "stage4_real_stack",
+      "execution": "not_executed",
+      "test_policy": "D03: design only; add executable regression with stage-three implementation, RED then GREEN; never t.Skip, unconditional TODO failure or unapproved acceptance_pending tag"
+    },
+    {
+      "id": "S10b",
+      "owner": "deploy/nginx",
+      "source": "docs/spec/stage1-scope-and-acceptance.md#验收场景矩阵s1s13",
+      "adrs": [
+        "012"
+      ],
+      "injection_point": "kill-9 after durable rename before reload; disk=new but actual traffic=old",
+      "assertions": [
+        "Restore old full config safely without clobbering other services",
+        "Cleanup non-serving new target/container; active_slot=old",
+        "T8 FAILED(interrupted_before_reload), correct failure/OPEN effects; release lock"
+      ],
+      "required_evidence": [
+        "manifest/hash/worker-generation evidence",
+        "actual traffic identity",
+        "DB diffs"
+      ],
+      "target_gate": "stage4_real_stack",
+      "execution": "not_executed",
+      "test_policy": "D03: design only; add executable regression with stage-three implementation, RED then GREEN; never t.Skip, unconditional TODO failure or unapproved acceptance_pending tag"
+    },
+    {
+      "id": "S10c",
+      "owner": "deploy/nginx",
+      "source": "docs/spec/stage1-scope-and-acceptance.md#验收场景矩阵s1s13",
+      "adrs": [
+        "011",
+        "012"
+      ],
+      "injection_point": "kill-9 after reload active before T7 DB commit",
+      "assertions": [
+        "Never delete serving new container",
+        "Drain old without kill; T7 active_slot=new, switched_at=restart-confirmed time, full observation deadline",
+        "Rebind instance lock and retain throughout observation; concurrent request409",
+        "Drain timeout follows S6/T8 path instead of pretending OBSERVING"
+      ],
+      "required_evidence": [
+        "worker generation + probes + container events",
+        "DB lock/anchor trace",
+        "concurrent HTTP replies"
+      ],
+      "target_gate": "stage4_real_stack",
+      "execution": "not_executed",
+      "test_policy": "D03: design only; add executable regression with stage-three implementation, RED then GREEN; never t.Skip, unconditional TODO failure or unapproved acceptance_pending tag"
+    },
+    {
+      "id": "S10d",
+      "owner": "deploy/store",
+      "source": "docs/spec/stage1-scope-and-acceptance.md#验收场景矩阵s1s13",
+      "adrs": [
+        "012"
+      ],
+      "injection_point": "Restart OBSERVING in healthy-before-deadline, healthy-expired, and dead-container cases",
+      "assertions": [
+        "Before deadline: rebind lock, retain status/deadline, continue without self-loop write",
+        "Expired healthy/no pending faults: T9 and release",
+        "Dead: supplement evidence then T10 before expiry success decision"
+      ],
+      "required_evidence": [
+        "old/new instance identifiers",
+        "SQL trace proving no self-loop",
+        "report/state traces"
+      ],
+      "target_gate": "stage4_real_stack",
+      "execution": "not_executed",
+      "test_policy": "D03: design only; add executable regression with stage-three implementation, RED then GREEN; never t.Skip, unconditional TODO failure or unapproved acceptance_pending tag"
+    },
+    {
+      "id": "S10e",
+      "owner": "store/deploy",
+      "source": "docs/spec/stage1-scope-and-acceptance.md#验收场景矩阵s1s13",
+      "adrs": [
+        "006",
+        "012"
+      ],
+      "injection_point": "Active long-running build beyond expires_at and PID reuse",
+      "assertions": [
+        "No lease/PID-based takeover; every concurrent request409",
+        "Lock remains original deploy/instance until valid terminal/startup reconciliation"
+      ],
+      "required_evidence": [
+        "10+ requests",
+        "DB lock and instance trace"
+      ],
+      "target_gate": "stage4_real_stack",
+      "execution": "not_executed",
+      "test_policy": "D03: design only; add executable regression with stage-three implementation, RED then GREEN; never t.Skip, unconditional TODO failure or unapproved acceptance_pending tag"
+    },
+    {
+      "id": "S10-dual-fail",
+      "owner": "deploy/nginx",
+      "source": "docs/spec/stage1-scope-and-acceptance.md#验收场景矩阵s1s13",
+      "adrs": [
+        "006",
+        "012"
+      ],
+      "injection_point": "Restart SWITCHING with both slots unhealthy and traffic unreachable",
+      "assertions": [
+        "T8 FAILED(interrupted_both_slots_unhealthy)",
+        "OPEN immediately and release lock; preserve diagnostic evidence"
+      ],
+      "required_evidence": [
+        "actual traffic failure + SDK health",
+        "DB snapshots"
+      ],
+      "target_gate": "stage4_real_stack",
+      "execution": "not_executed",
+      "test_policy": "D03: design only; add executable regression with stage-three implementation, RED then GREEN; never t.Skip, unconditional TODO failure or unapproved acceptance_pending tag"
+    },
+    {
+      "id": "S11a",
+      "owner": "api/store",
+      "source": "docs/spec/stage1-scope-and-acceptance.md#验收场景矩阵s1s13",
+      "adrs": [
+        "006",
+        "008",
+        "010",
+        "014"
+      ],
+      "injection_point": "N>=10 same-service requests including T10 handover, malformed JSON/auth/path attempts",
+      "assertions": [
+        "Exactly1 admitted regular deployment; otherN-1 return409 and no extra rows",
+        "At T10 handover all outside requests409, no gap",
+        "Invalid input400/auth401-403/unknown404/OPEN423 => no rows, no failure increment, no lock change"
+      ],
+      "required_evidence": [
+        "concurrent HTTP trace",
+        "SQL snapshot/CAS trace",
+        "race detector output"
+      ],
+      "target_gate": "stage4_real_stack",
+      "execution": "not_executed",
+      "test_policy": "D03: design only; add executable regression with stage-three implementation, RED then GREEN; never t.Skip, unconditional TODO failure or unapproved acceptance_pending tag"
+    },
+    {
+      "id": "S11b",
+      "owner": "docker/deploy",
+      "source": "docs/spec/stage1-scope-and-acceptance.md#验收场景矩阵s1s13",
+      "adrs": [
+        "003",
+        "008"
+      ],
+      "injection_point": "Retag stable tag to malicious digest H_evil",
+      "assertions": [
+        "ImageInspect detects mismatch during BUILDING",
+        "T4 FAILED(image_sha256_mismatch); no unverified create/switch; old traffic unchanged"
+      ],
+      "required_evidence": [
+        "imageID before/after retag",
+        "SDK call trace",
+        "DB/request log"
+      ],
+      "target_gate": "stage4_real_stack",
+      "execution": "not_executed",
+      "test_policy": "D03: design only; add executable regression with stage-three implementation, RED then GREEN; never t.Skip, unconditional TODO failure or unapproved acceptance_pending tag"
+    },
+    {
+      "id": "S12",
+      "owner": "nginx",
+      "source": "docs/spec/stage1-scope-and-acceptance.md#验收场景矩阵s1s13",
+      "adrs": [
+        "007"
+      ],
+      "injection_point": "Invalid complete candidate config before activation",
+      "assertions": [
+        "Real nginx -t -c nonzero",
+        "No live rename/reload; config and actual traffic unchanged"
+      ],
+      "required_evidence": [
+        "candidate config + test stderr/exit",
+        "live hash/worker/probe before-after"
+      ],
+      "target_gate": "stage4_real_stack",
+      "execution": "not_executed",
+      "test_policy": "D03: design only; add executable regression with stage-three implementation, RED then GREEN; never t.Skip, unconditional TODO failure or unapproved acceptance_pending tag"
+    },
+    {
+      "id": "S13",
+      "owner": "observability/rollback",
+      "source": "docs/spec/stage1-scope-and-acceptance.md#验收场景矩阵s1s13",
+      "adrs": [
+        "013"
+      ],
+      "injection_point": "Alert/oom/die on active SUCCEEDED container",
+      "assertions": [
+        "SUCCEEDED immutable; complete report+DB+incident metric",
+        "No auto rollback and no failure counter change",
+        "Manual rollback still available"
+      ],
+      "required_evidence": [
+        "provider event, report, metrics",
+        "DB diffs and manual operation"
+      ],
+      "target_gate": "stage4_real_stack",
+      "execution": "not_executed",
+      "test_policy": "D03: design only; add executable regression with stage-three implementation, RED then GREEN; never t.Skip, unconditional TODO failure or unapproved acceptance_pending tag"
+    }
+  ],
+  "cross_cutting": [
+    {
+      "id": "C01",
+      "owner": "domain/store",
+      "assertions": [
+        "49 pairs exactly10 legal/39 rejected including7 self-loops",
+        "RowsAffected0 aborts every later side effect",
+        "No fifth core table or eighth state"
+      ],
+      "evidence": "domain tests + real store race SQL"
+    },
+    {
+      "id": "C02",
+      "owner": "store",
+      "assertions": [
+        "actual Go engine>=3.51.3",
+        "each pooled connection WAL,FK1,busy_timeout>=5000,NORMAL",
+        "10+ concurrent requests no unhandled BUSY; every Tx<100ms; no external I/O"
+      ],
+      "evidence": "Go driver connection queries, transaction instrumentation"
+    },
+    {
+      "id": "C03",
+      "owner": "config/api",
+      "assertions": [
+        "missing secret, duplicate/unknown YAML, symlink escape, timing equality, overflow and zero rejected",
+        "raw HMAC constant-time and provider body bounded",
+        "Repository/ref/commit checkout must match"
+      ],
+      "evidence": "negative tests; secret-redacted output"
+    },
+    {
+      "id": "C04",
+      "owner": "nginx/observability",
+      "assertions": [
+        "Concurrent A+B switches never lose another service update",
+        "Restore stale backup cannot clobber later revision",
+        "Canonical JSON-first report recover from each write/rename/fsync/SQL crash boundary",
+        "Delayed source StartsAt differs from ReceivedAt; unavailable Logs preserve real reason; Persist needs no hidden mutable reads"
+      ],
+      "evidence": "fault injection at ordered boundaries"
+    },
+    {
+      "id": "C05",
+      "owner": "observability/demo-app",
+      "assertions": [
+        "ring<=2MiB including metadata; bounded oversized records",
+        "logs<=200; tcp declared netns; local/aggregate cgroup distinct",
+        "Grafana displays real service metrics, not static-only config"
+      ],
+      "evidence": "allocation measurement + real dashboard query captures"
+    },
+    {
+      "id": "C06",
+      "owner": "demo-app/delivery",
+      "assertions": [
+        "four fault modes, TERM/INT graceful Shutdown",
+        "image<=30MiB and >=90% smaller than single-stage; no Go toolchain",
+        "fresh clone Makefile/CI reproduce all checks; remote push only separately authorized"
+      ],
+      "evidence": "stage4/5 artifact hashes, inspect sizes, CI and clean-clone logs"
+    },
+    {
+      "id": "C07",
+      "owner": "client",
+      "assertions": [
+        "six CLI commands match OpenAPI; table/JSON semantics and exit codes",
+        "transitive dependencies never include Docker/SQLite/store",
+        "202 output clearly says accepted, not succeeded"
+      ],
+      "evidence": "CLI integration and go list -deps"
+    },
+    {
+      "id": "C08",
+      "owner": "rollback/deploy",
+      "assertions": [
+        "manual rollback success preserves OPEN/count; auto rollback success does not reset",
+        "threshold reached before scheduling means no auto rollback",
+        "cooldown exact equality allows eligibility; below suppresses creation only"
+      ],
+      "evidence": "policy boundary tests + real store transactions"
+    }
+  ]
+}

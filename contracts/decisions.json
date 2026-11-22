@@ -1,0 +1,61 @@
+{
+  "schema_version": 2,
+  "authority": "Human decisions recorded on 2026-11-22. These entries authorize candidate preparation; only R01 has already been submitted to main. R02-R07 and F01 still require candidate review and a separate controlled main commit.",
+  "decisions": [
+    {
+      "id": "R01",
+      "status": "approved_and_submitted",
+      "choice": "A",
+      "summary": "Use Moby client v0.6.3/API v1.57.0, modernc.org/sqlite v1.62.0, and YAML v3.0.6.",
+      "main_commit": "e0a82b73836ced0ea07666403dcd66517f99dd59"
+    },
+    {
+      "id": "R02",
+      "status": "approved_for_candidate",
+      "choice": "A",
+      "summary": "Preserve S6 natural completion: omit nginx worker shutdown timeout, let drain_timeout mark failure, and use docker_stop_timeout only as a control-plane wait bound after SIGTERM; never authorize SIGKILL."
+    },
+    {
+      "id": "R03",
+      "status": "approved_for_candidate",
+      "choice": "A",
+      "summary": "Keep default main checks green; stage-two business scenarios remain design-only and not_executed; stage-three tests enter main with implementations after RED-to-GREEN. Do not adopt acceptance_pending."
+    },
+    {
+      "id": "R04",
+      "status": "approved_for_candidate",
+      "choice": "A",
+      "summary": "An auto-rollback failure preserves the count inherited at lock handover, moves the service to OPEN, and never recurses. Normal and manual rollback counting remains unchanged."
+    },
+    {
+      "id": "R05",
+      "status": "approved_for_candidate",
+      "choice": "A",
+      "summary": "Any unplanned container exit, including exit 0, is docker_die when Inspect proves OOMKilled=false; planned shutdown is excluded by recorded lifecycle intent."
+    },
+    {
+      "id": "R06",
+      "status": "approved_for_candidate",
+      "choice": "A",
+      "summary": "Alertmanager returns 200 for ignored, invalid, resolved, stale, or duplicate items; actionable durable persistence failures return 503 for retry, with persistent dedup and CAS protecting completed items."
+    },
+    {
+      "id": "R07",
+      "status": "approved_for_candidate",
+      "choice": "A",
+      "summary": "v1 accepts GitHub push only; an external process prepares the exact clean whitelisted checkout. DeployPulse verifies repository, ref, SHA, and stable input but never fetches or pulls source."
+    },
+    {
+      "id": "H01",
+      "status": "approved_for_candidate",
+      "choice": "retain_and_extract",
+      "summary": "Keep ai/stage2-contracts and its five commits as historical evidence. Extract revised contracts from main into a new controlled candidate; do not rebase, reset, delete, or ordinary-merge the old branch."
+    },
+    {
+      "id": "F01",
+      "status": "pending_candidate_review",
+      "choice": null,
+      "summary": "Review the complete R02-R07 contract package, its validation evidence, and the corrected write sets before authorizing a controlled main submission."
+    }
+  ]
+}

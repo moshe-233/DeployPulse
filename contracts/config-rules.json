@@ -1,0 +1,167 @@
+{
+  "schema_version": 1,
+  "units": "All duration operands normalized to integer nanoseconds; other integers retain their schema units. Reject overflow, zero duration, unknown/duplicate YAML keys and multiple YAML documents.",
+  "rules": [
+    {
+      "id": "A1",
+      "op": "lt",
+      "left": {
+        "ref": "timing.max_request_duration"
+      },
+      "right": {
+        "ref": "timing.app_shutdown_timeout"
+      },
+      "scope": "root"
+    },
+    {
+      "id": "A2",
+      "op": "lt",
+      "left": {
+        "ref": "timing.app_shutdown_timeout"
+      },
+      "right": {
+        "ref": "timing.drain_timeout"
+      },
+      "scope": "root"
+    },
+    {
+      "id": "A3",
+      "op": "lt",
+      "left": {
+        "ref": "timing.drain_timeout"
+      },
+      "right": {
+        "ref": "timing.docker_stop_timeout"
+      },
+      "scope": "root"
+    },
+    {
+      "id": "B",
+      "op": "gt",
+      "left": {
+        "ref": "timing.observe_duration"
+      },
+      "right": {
+        "sum": [
+          {
+            "ref": "timing.scrape_interval"
+          },
+          {
+            "ref": "timing.alert_for"
+          },
+          {
+            "ref": "timing.group_wait"
+          },
+          {
+            "ref": "timing.scrape_interval"
+          },
+          {
+            "ref": "timing.eval_interval"
+          },
+          {
+            "ref": "timing.delivery_margin"
+          }
+        ]
+      },
+      "scope": "root"
+    },
+    {
+      "id": "probe_single",
+      "op": "lte",
+      "left": {
+        "ref": "probe.single_timeout"
+      },
+      "right": {
+        "ref": "probe.precheck_timeout"
+      },
+      "scope": "service"
+    },
+    {
+      "id": "probe_budget",
+      "op": "lt",
+      "left": {
+        "mul": [
+          {
+            "ref": "probe.interval"
+          },
+          {
+            "ref": "probe.success_threshold"
+          }
+        ]
+      },
+      "right": {
+        "ref": "probe.precheck_timeout"
+      },
+      "scope": "service"
+    },
+    {
+      "id": "sampling_min",
+      "op": "gte",
+      "left": {
+        "ref": "sampling.interval"
+      },
+      "right": 200000000,
+      "scope": "root"
+    },
+    {
+      "id": "sampling_max",
+      "op": "lte",
+      "left": {
+        "ref": "sampling.interval"
+      },
+      "right": 5000000000,
+      "scope": "root"
+    },
+    {
+      "id": "swap_explicit",
+      "op": "gte",
+      "left": {
+        "ref": "memory_swap_bytes"
+      },
+      "right": 0,
+      "scope": "service"
+    }
+  ],
+  "startup_checks": [
+    {
+      "id": "yaml_strict",
+      "assert": "Reject unknown and duplicate YAML fields and multiple documents before type decoding."
+    },
+    {
+      "id": "secrets",
+      "assert": "Every nonempty *_env resolves to a nonempty secret; compare credentials in constant time; never log secrets."
+    },
+    {
+      "id": "paths",
+      "assert": "Canonicalize context_dir via realpath; Dockerfile remains inside it after symlink resolution. Never package symlink escapes or secret files from outside the whitelisted context. Resolve runtime directories to one filesystem for atomic rename."
+    },
+    {
+      "id": "git_checkout",
+      "assert": "At admission/build, configured context checkout must equal the webhook commit SHA and target whitelisted ref, and the working tree must be clean or copied to a stable snapshot before any build. No caller build commands and no network git pull/checkout under this contract; mismatch or concurrent mutation rejects/fails safely without building other source."
+    },
+    {
+      "id": "sqlite",
+      "assert": "Actual Go driver sqlite_version>=3.51.3; every newly opened connection WAL/foreign_keys=ON/busy_timeout>=5000/synchronous=NORMAL. Reject startup if any assertion fails."
+    },
+    {
+      "id": "sampling_bound",
+      "assert": "Ring eviction measures resident payload and metadata so total per-container ring<=2MiB, not capacity times an unbounded sample. Reject a single oversize snapshot or mark unavailable."
+    },
+    {
+      "id": "private_webhook",
+      "assert": "Dedicated Docker-private host listener; source RemoteAddr must be allowed private CIDR, ignore X-Forwarded-For. Management and webhook listeners cannot share wildcard binding."
+    },
+    {
+      "id": "occupied_slot",
+      "assert": "Real SDK checks all managed labels before admission: no second container in target blue/green slot, including S6 residual container. Repeat ownership check before Create."
+    },
+    {
+      "id": "stop_semantics",
+      "assert": "nginx worker shutdown timeout is disabled by omission; drain_timeout only marks the deployment failure boundary. docker_stop_timeout is a control-plane wait upper bound after SIGTERM and must never authorize an Engine SIGKILL escalation."
+    }
+  ],
+  "unresolved": [
+    "R01: Engine 29.9.3/API 1.56 and CI compatibility remain unverified; current evidence covers Engine 29.10.0/API 1.57 only.",
+    "F01: final contract package still requires human review and controlled submission to main."
+  ]
+}

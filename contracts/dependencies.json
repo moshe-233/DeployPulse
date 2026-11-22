@@ -1,0 +1,148 @@
+{
+  "schema_version": 1,
+  "as_of": "2026-11-22",
+  "approval": "R01 approved and submitted to main in e0a82b73836ced0ea07666403dcd66517f99dd59. Runtime evidence is recorded under docs/verification/2026-11-22/r01-probe; this candidate does not reopen the dependency choice.",
+  "recommendations": [
+    {
+      "module": "github.com/moby/moby/client",
+      "candidate_version": "v0.6.3",
+      "license": "Apache-2.0",
+      "release_metadata": {
+        "Version": "v0.6.3",
+        "Time": "2026-11-13T13:19:17Z",
+        "Origin": {
+          "VCS": "git",
+          "URL": "https://github.com/moby/moby",
+          "Subdir": "client",
+          "Hash": "2ca8f919108134b1d6e79ed95b1c55ffc32f9c2c",
+          "Ref": "refs/tags/client/v0.6.3"
+        }
+      },
+      "official_module_file": "https://proxy.golang.org/github.com/moby/moby/client/@v/v0.6.3.mod",
+      "official_docs": "https://pkg.go.dev/github.com/moby/moby/client@v0.6.3",
+      "rationale": "Use Accepted ADR-003 official SDK path; default API negotiation; upstream client v0.6.3 requires github.com/moby/moby/api v1.57.0, so do not force v1.56 merely because local Engine API is1.56.",
+      "runtime_verified": true,
+      "go_mod_added": true,
+      "companion_module": {
+        "module": "github.com/moby/moby/api",
+        "candidate_version": "v1.57.0"
+      },
+      "validation_required": [
+        "Ping+negotiated actual API",
+        "network create/inspect/remove",
+        "build/inspect digest",
+        "container create/start/inspect/exec/logs/stats/TERM/wait/remove",
+        "event reconnect and stream close"
+      ]
+    },
+    {
+      "module": "modernc.org/sqlite",
+      "candidate_version": "v1.62.0",
+      "license": "BSD-3-Clause",
+      "release_metadata": {
+        "Version": "v1.62.0",
+        "Time": "2026-11-07T09:13:04Z",
+        "Origin": {
+          "VCS": "git",
+          "URL": "https://gitlab.com/cznic/sqlite",
+          "Hash": "d04d243c4dfdb9f9fb19bd1c0c8c37d3923f0589",
+          "Ref": "refs/tags/v1.62.0"
+        }
+      },
+      "official_module_file": "https://proxy.golang.org/modernc.org/sqlite/@v/v1.62.0.mod",
+      "official_docs": "https://pkg.go.dev/modernc.org/sqlite@v1.62.0",
+      "rationale": "Preferred pure-Go driver for host/CI consistency without CGO. Upstream v1.62.0 changelog declares SQLite3.54.1; actual runtime SELECT is still mandatory.",
+      "runtime_verified": true,
+      "go_mod_added": true,
+      "companion_module": {
+        "module": "modernc.org/libc",
+        "candidate_version": "v1.80.1",
+        "reason": "Upstream requires exact matching libc dependency; do not independently upgrade it."
+      },
+      "engine_source": "https://gitlab.com/cznic/sqlite/-/raw/v1.62.0/CHANGELOG.md",
+      "source_engine_claim": "3.54.1",
+      "validation_required": [
+        "SELECT sqlite_version >=3.51.3",
+        "all pooled connection WAL/FK/busy_timeout/NORMAL",
+        "DDL/race contention/CAS+rollback handover",
+        "local+CI build/resource comparison"
+      ]
+    },
+    {
+      "module": "go.yaml.in/yaml/v3",
+      "candidate_version": "v3.0.6",
+      "license": "Apache-2.0 AND MIT",
+      "release_metadata": {
+        "Version": "v3.0.6",
+        "Time": "2026-10-13T18:50:51Z",
+        "Origin": {
+          "VCS": "git",
+          "URL": "https://github.com/yaml/go-yaml",
+          "Hash": "5a62aba63b773192cd10ab954e21e143d7b00c7a",
+          "Ref": "refs/tags/v3.0.6"
+        }
+      },
+      "official_module_file": "https://proxy.golang.org/go.yaml.in/yaml/v3/@v/v3.0.6.mod",
+      "official_docs": "https://pkg.go.dev/go.yaml.in/yaml/v3@v3.0.6",
+      "rationale": "Official YAML organization maintained v3 fork. Use strict node duplicate-key scan + KnownFields decoder; json tags alone do not map underscore YAML names.",
+      "runtime_verified": true,
+      "go_mod_added": true,
+      "validation_required": [
+        "duplicate/unknown keys and multiple documents fail",
+        "YAML->canonical JSON->Config exact field mapping",
+        "duration overflow/paths/symlinks/secrets tests"
+      ]
+    }
+  ],
+  "alternatives": [
+    {
+      "module": "github.com/mattn/go-sqlite3",
+      "candidate_version": "v1.14.53",
+      "license": "MIT",
+      "release_metadata": {
+        "Version": "v1.14.53",
+        "Time": "2026-11-05T15:04:08Z",
+        "Origin": {
+          "VCS": "git",
+          "URL": "https://github.com/mattn/go-sqlite3",
+          "Hash": "93c7e0a2ec6762a38ab371755d49a2b3f4a12e67",
+          "Ref": "refs/tags/v1.14.53"
+        }
+      },
+      "official_module_file": "https://proxy.golang.org/github.com/mattn/go-sqlite3/@v/v1.14.53.mod",
+      "official_docs": "https://pkg.go.dev/github.com/mattn/go-sqlite3@v1.14.53",
+      "rationale": "CGO fallback; source header declares SQLite3.54.1, but system lib build tags can select a different engine, so runtime check remains mandatory.",
+      "runtime_verified": false,
+      "go_mod_added": false,
+      "engine_source": "https://raw.githubusercontent.com/mattn/go-sqlite3/v1.14.53/sqlite3-binding.h",
+      "source_engine_claim": "3.54.1",
+      "blast_radius": "store connector/DSN, CGO toolchain and CI",
+      "failure_modes": [
+        "CGO toolchain mismatch",
+        "libsqlite3 tag links unexpected system engine",
+        "per-connection PRAGMA omitted"
+      ],
+      "rollback_cost": "Low for SQL contract; medium for build/deployment reproducibility"
+    }
+  ],
+  "comparison": {
+    "modernc": {
+      "blast_radius": "go.mod/store; larger transitive pure-Go modules incl pinned libc",
+      "failure_modes": [
+        "generated SQLite translation bugs",
+        "binary/build size and performance not locally characterized"
+      ],
+      "rollback_cost": "store driver/DSN and dependency swap behind stable Repository interface"
+    },
+    "mattn": {
+      "blast_radius": "store+CGO build environment/CI",
+      "failure_modes": [
+        "external C compiler/libc incompatibility",
+        "dynamic SQLite version drift"
+      ],
+      "rollback_cost": "same SQL; rebuild binary with changed toolchain"
+    }
+  },
+  "local_sql_validation": "Python sqlite3 DDL checks remain historical only; the Go modernc probe is the authoritative R01 runtime evidence.",
+  "install_after_approval": "Already applied in main by the R01 controlled commit. Do not add or upgrade dependencies in this R02-R07 candidate; never @latest."
+}

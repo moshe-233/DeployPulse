@@ -1,0 +1,368 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Daemon configuration v1",
+  "type": "object",
+  "properties": {
+    "version": {
+      "const": 1
+    },
+    "management": {
+      "type": "object",
+      "properties": {
+        "listen": {
+          "type": "string",
+          "minLength": 1
+        },
+        "token_env": {
+          "type": "string",
+          "pattern": "^(?:[A-Z][A-Z0-9_]*)?$"
+        }
+      },
+      "required": [
+        "listen",
+        "token_env"
+      ],
+      "additionalProperties": false
+    },
+    "webhooks": {
+      "type": "object",
+      "properties": {
+        "listen": {
+          "type": "string",
+          "minLength": 1
+        },
+        "allowed_cidrs": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 1
+        },
+        "git_secret_env": {
+          "type": "string",
+          "pattern": "^(?:[A-Z][A-Z0-9_]*)?$"
+        },
+        "dedup_window": {
+          "type": "string",
+          "pattern": "^(?:[0-9]+)(?:ms|s|m|h)$"
+        },
+        "max_body_bytes": {
+          "type": "integer",
+          "minimum": 1024,
+          "maximum": 16777216
+        }
+      },
+      "required": [
+        "listen",
+        "allowed_cidrs",
+        "git_secret_env",
+        "dedup_window",
+        "max_body_bytes"
+      ],
+      "additionalProperties": false
+    },
+    "docker": {
+      "type": "object",
+      "properties": {
+        "host": {
+          "type": "string",
+          "pattern": "^unix:///"
+        },
+        "network": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "host",
+        "network"
+      ],
+      "additionalProperties": false
+    },
+    "storage": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "pattern": "^/[^\\x00]*$"
+        },
+        "busy_timeout_ms": {
+          "type": "integer",
+          "minimum": 5000
+        },
+        "max_read_connections": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 16
+        }
+      },
+      "required": [
+        "path",
+        "busy_timeout_ms",
+        "max_read_connections"
+      ],
+      "additionalProperties": false
+    },
+    "nginx": {
+      "type": "object",
+      "properties": {
+        "container": {
+          "type": "string",
+          "minLength": 1
+        },
+        "host_config_dir": {
+          "type": "string",
+          "pattern": "^/[^\\x00]*$"
+        },
+        "container_config_dir": {
+          "type": "string",
+          "pattern": "^/[^\\x00]*$"
+        },
+        "traffic_url": {
+          "type": "string",
+          "format": "uri",
+          "pattern": "^http://"
+        },
+        "targets_dir": {
+          "type": "string",
+          "pattern": "^/[^\\x00]*$"
+        }
+      },
+      "required": [
+        "container",
+        "host_config_dir",
+        "container_config_dir",
+        "traffic_url",
+        "targets_dir"
+      ],
+      "additionalProperties": false
+    },
+    "timing": {
+      "type": "object",
+      "properties": {
+        "max_request_duration": {
+          "type": "string",
+          "pattern": "^(?:[0-9]+)(?:ms|s|m|h)$"
+        },
+        "app_shutdown_timeout": {
+          "type": "string",
+          "pattern": "^(?:[0-9]+)(?:ms|s|m|h)$"
+        },
+        "drain_timeout": {
+          "type": "string",
+          "pattern": "^(?:[0-9]+)(?:ms|s|m|h)$"
+        },
+        "docker_stop_timeout": {
+          "type": "string",
+          "pattern": "^(?:[0-9]+)(?:ms|s|m|h)$"
+        },
+        "observe_duration": {
+          "type": "string",
+          "pattern": "^(?:[0-9]+)(?:ms|s|m|h)$"
+        },
+        "scrape_interval": {
+          "type": "string",
+          "pattern": "^(?:[0-9]+)(?:ms|s|m|h)$"
+        },
+        "eval_interval": {
+          "type": "string",
+          "pattern": "^(?:[0-9]+)(?:ms|s|m|h)$"
+        },
+        "alert_for": {
+          "type": "string",
+          "pattern": "^(?:[0-9]+)(?:ms|s|m|h)$"
+        },
+        "group_wait": {
+          "type": "string",
+          "pattern": "^(?:[0-9]+)(?:ms|s|m|h)$"
+        },
+        "delivery_margin": {
+          "type": "string",
+          "pattern": "^(?:[0-9]+)(?:ms|s|m|h)$"
+        },
+        "cooldown": {
+          "type": "string",
+          "pattern": "^(?:[0-9]+)(?:ms|s|m|h)$"
+        },
+        "failure_threshold": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "required": [
+        "max_request_duration",
+        "app_shutdown_timeout",
+        "drain_timeout",
+        "docker_stop_timeout",
+        "observe_duration",
+        "scrape_interval",
+        "eval_interval",
+        "alert_for",
+        "group_wait",
+        "delivery_margin",
+        "cooldown",
+        "failure_threshold"
+      ],
+      "additionalProperties": false
+    },
+    "sampling": {
+      "type": "object",
+      "properties": {
+        "interval": {
+          "type": "string",
+          "pattern": "^(?:[0-9]+)(?:ms|s|m|h)$"
+        },
+        "capacity": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4096
+        },
+        "max_bytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2097152
+        }
+      },
+      "required": [
+        "interval",
+        "capacity",
+        "max_bytes"
+      ],
+      "additionalProperties": false
+    },
+    "services": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]{0,62}$"
+          },
+          "repository": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"
+          },
+          "context_dir": {
+            "type": "string",
+            "pattern": "^/[^\\x00]*$"
+          },
+          "dockerfile": {
+            "type": "string",
+            "pattern": "^(?!/)(?!.*(?:^|/)\\.\\.(?:/|$))[A-Za-z0-9_./-]+$"
+          },
+          "branches": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^refs/heads/[^\\x00]+$"
+            },
+            "minItems": 1,
+            "uniqueItems": true
+          },
+          "image_prefix": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9/._-]*$"
+          },
+          "memory_bytes": {
+            "type": "integer",
+            "minimum": 33554432
+          },
+          "memory_swap_bytes": {
+            "type": "integer",
+            "minimum": 33554432
+          },
+          "container_port": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535
+          },
+          "fault_modes": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "none",
+                "probe_fail",
+                "slow",
+                "error_5xx",
+                "oom"
+              ]
+            },
+            "minItems": 1,
+            "uniqueItems": true
+          },
+          "probe": {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "http",
+                  "tcp"
+                ]
+              },
+              "path": {
+                "type": "string",
+                "pattern": "^/"
+              },
+              "single_timeout": {
+                "type": "string",
+                "pattern": "^(?:[0-9]+)(?:ms|s|m|h)$"
+              },
+              "interval": {
+                "type": "string",
+                "pattern": "^(?:[0-9]+)(?:ms|s|m|h)$"
+              },
+              "success_threshold": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "precheck_timeout": {
+                "type": "string",
+                "pattern": "^(?:[0-9]+)(?:ms|s|m|h)$"
+              }
+            },
+            "required": [
+              "kind",
+              "path",
+              "single_timeout",
+              "interval",
+              "success_threshold",
+              "precheck_timeout"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "name",
+          "repository",
+          "context_dir",
+          "dockerfile",
+          "branches",
+          "image_prefix",
+          "memory_bytes",
+          "memory_swap_bytes",
+          "container_port",
+          "fault_modes",
+          "probe"
+        ],
+        "additionalProperties": false
+      },
+      "minItems": 1
+    }
+  },
+  "required": [
+    "version",
+    "management",
+    "webhooks",
+    "docker",
+    "storage",
+    "nginx",
+    "timing",
+    "sampling",
+    "services"
+  ],
+  "additionalProperties": false
+}

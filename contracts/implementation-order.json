@@ -1,0 +1,184 @@
+{
+  "schema_version": 1,
+  "activation": "Only after human stage-two exit review; this file never advances the current stage.",
+  "global_files": [
+    "go.mod",
+    "go.sum",
+    "internal/domain/**",
+    "internal/wire/**",
+    "contracts/**",
+    "config.example.yaml"
+  ],
+  "global_rule": "One serialized owner; protected contract modifications are prepared as a complete candidate from main, reviewed by a human, and submitted only in the main worktree. Ordinary ai/* worktrees may implement only non-protected files after the shared freeze. Never concurrently modify shared contract files.",
+  "protected_write_sets": [
+    "go.mod",
+    "go.sum",
+    "internal/domain/**",
+    "internal/wire/**",
+    "contracts/**",
+    "config.example.yaml",
+    "internal/*/contracts.go",
+    "internal/*/contracts_test.go",
+    "internal/store/migrations/**",
+    "scripts/generate_wire.py",
+    "scripts/validate_contracts.py"
+  ],
+  "tasks": [
+    {
+      "id": "P3-01",
+      "owner": "shared/config/store",
+      "depends_on": [],
+      "write_set": [
+        "internal/config/loader.go",
+        "internal/config/validation.go",
+        "internal/config/loader_test.go",
+        "internal/config/validation_test.go",
+        "internal/store/sqlite.go",
+        "internal/store/transactions.go",
+        "internal/store/sqlite_test.go",
+        "internal/store/transactions_test.go"
+      ],
+      "checks": [
+        "domain49 matrix RED->GREEN",
+        "config adversarial RED->GREEN",
+        "real SQLite connection PRAGMA+CAS+lock race tests"
+      ],
+      "gate": "approved D01 dependency lock and D03 test policy; store/config complete before core"
+    },
+    {
+      "id": "P3-02",
+      "owner": "docker adapter",
+      "depends_on": [
+        "P3-01"
+      ],
+      "write_set": [
+        "internal/docker/engine.go",
+        "internal/docker/*_test.go"
+      ],
+      "checks": [
+        "real SDK network/build/inspect/create/start/exec/logs/stats/events/TERM/wait/remove",
+        "negotiate the verified Engine/API pair without forcing a version; historical Engine29.9.3/API1.56 remains an explicit verification gap"
+      ]
+    },
+    {
+      "id": "P3-03",
+      "owner": "demo-app",
+      "depends_on": [
+        "P3-01"
+      ],
+      "write_set": [
+        "demo-app/**"
+      ],
+      "checks": [
+        "HTTP/metrics/faults/graceful shutdown tests",
+        "real OOM not mocked"
+      ]
+    },
+    {
+      "id": "P3-04",
+      "owner": "infrastructure",
+      "depends_on": [
+        "P3-01"
+      ],
+      "write_set": [
+        "deploy/docker-compose.yml",
+        "deploy/nginx/**",
+        "deploy/prometheus/**",
+        "deploy/alertmanager/**",
+        "deploy/grafana/**"
+      ],
+      "checks": [
+        "four components only; no docker.sock Prometheus",
+        "directory mounts, direct file_sd, real target/Grafana queries"
+      ],
+      "gate": "R02 stop and drain semantics are frozen before infrastructure implementation"
+    },
+    {
+      "id": "P3-05",
+      "owner": "observability",
+      "depends_on": [
+        "P3-02",
+        "P3-03"
+      ],
+      "write_set": [
+        "internal/observability/sampler.go",
+        "internal/observability/reports.go",
+        "internal/observability/targets.go",
+        "internal/observability/*_test.go"
+      ],
+      "checks": [
+        "EACCES/instant-exit/unavailable, ring bounds",
+        "JSON-first/Markdown recovery crash boundaries",
+        "atomic file_sd no lost targets"
+      ]
+    },
+    {
+      "id": "P3-06",
+      "owner": "nginx/core/rollback integration",
+      "depends_on": [
+        "P3-02",
+        "P3-04",
+        "P3-05"
+      ],
+      "write_set": [
+        "internal/nginx/controller.go",
+        "internal/nginx/*_test.go",
+        "internal/deploy/coordinator.go",
+        "internal/deploy/reconcile.go",
+        "internal/deploy/*_test.go",
+        "internal/rollback/policy.go",
+        "internal/rollback/*_test.go"
+      ],
+      "checks": [
+        "T1-T10 domain+SQL side-effect ordering",
+        "T9/T10 deadline queue and source dedup",
+        "S6/S10 traffic-first recovery and global config writer"
+      ],
+      "rule": "serial integration of orchestration seams; no competing shared contracts"
+    },
+    {
+      "id": "P3-07",
+      "owner": "api/client/daemon",
+      "depends_on": [
+        "P3-06"
+      ],
+      "write_set": [
+        "internal/api/http.go",
+        "internal/api/*_test.go",
+        "internal/client/http.go",
+        "internal/client/*_test.go",
+        "cmd/deploypulse/**",
+        "cmd/deploypulsed/**"
+      ],
+      "checks": [
+        "HTTP routes/security/ref filtering/payload shape",
+        "CLI thin-client import check",
+        "daemon file-lock/startup admission/shutdown"
+      ]
+    },
+    {
+      "id": "P4-05",
+      "owner": "verification/delivery",
+      "depends_on": [
+        "P3-07"
+      ],
+      "write_set": [
+        "Makefile",
+        "scripts/bench_zero_502.py",
+        "scripts/e2e_drill.sh",
+        ".github/workflows/ci.yml"
+      ],
+      "checks": [
+        "allS1-S13+cross-cutting; exact resource ownership cleanup",
+        "image size+CI+fresh clone"
+      ],
+      "gate": "protected docs/verification append by human-approved integration route; remote push separately authorized"
+    }
+  ],
+  "parallel_after_shared_freeze": [
+    "P3-02",
+    "P3-03",
+    "P3-04"
+  ],
+  "per_task": "Add failing assertion before core behavior, execute target assertion to RED, minimal implementation, green unit/race/vet, fresh review, isolated commit. Stage-two design-only scenarios remain not_executed; no acceptance_pending tag is adopted. Missing feature tests enter main with their implementation only after RED->GREEN."
+}

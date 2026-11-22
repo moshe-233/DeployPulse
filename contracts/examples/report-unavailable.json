@@ -1,0 +1,93 @@
+{
+  "schema_version": 1,
+  "id": "r_22222222222222222222222222222222",
+  "identity": {
+    "service": "demo",
+    "deploy_id": "d_11111111111111111111111111111111",
+    "version": "v2",
+    "slot": "green"
+  },
+  "trigger_source": "docker_die",
+  "dedup_key": "incident:v1:demo:d_11111111111111111111111111111111:v2:green:observation",
+  "summary": "Synthetic schema fixture: non-OOM exit, FD access unavailable",
+  "created_at": "2026-11-21T01:00:01Z",
+  "event_received_at": "2026-11-21T01:00:01Z",
+  "event_started_at": "2026-11-21T01:00:00Z",
+  "phase": "observation",
+  "inspect": {
+    "status": "available",
+    "value": {
+      "oom_killed": false,
+      "exit_code": 137,
+      "container_id": "fixture-container"
+    }
+  },
+  "logs": {
+    "status": "available",
+    "value": [
+      "synthetic fixture; not runtime evidence"
+    ]
+  },
+  "current_cgroup": {
+    "status": "unavailable",
+    "unavailable_reason": "cgroup_path_removed"
+  },
+  "samples": {
+    "sample_interval_ms": 1000,
+    "frames_captured": 1,
+    "last_sample_at": "2026-11-21T01:00:00Z",
+    "unavailable_reason": null,
+    "frames": [
+      {
+        "at": "2026-11-21T01:00:00Z",
+        "cpu_usage_ns": {
+          "status": "available",
+          "value": 42
+        },
+        "memory_bytes": {
+          "status": "available",
+          "value": 33554432
+        },
+        "swap_bytes": {
+          "status": "available",
+          "value": 0
+        },
+        "fd_count": {
+          "status": "unavailable",
+          "unavailable_reason": "proc_permission_denied"
+        },
+        "tcp_netns": {
+          "status": "available",
+          "value": {
+            "established": 2
+          }
+        },
+        "memory_events": {
+          "status": "available",
+          "value": {
+            "oom_kill": 1
+          }
+        },
+        "memory_events_local": {
+          "status": "available",
+          "value": {
+            "oom_kill": 1
+          }
+        },
+        "memory_limit": {
+          "status": "available",
+          "value": {
+            "unlimited": false,
+            "bytes": 33554432
+          }
+        }
+      }
+    ]
+  },
+  "traffic": {
+    "traffic_observed": false,
+    "p99_seconds": null
+  },
+  "tcp_view": "container_network_namespace",
+  "report_base_path": "reports/r_22222222222222222222222222222222"
+}

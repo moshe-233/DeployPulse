@@ -1,0 +1,42 @@
+{
+  "schema_version": 1,
+  "global_flags": {
+    "--endpoint": "default http://127.0.0.1:9080, only http(s) management API",
+    "--token-env": "optional name of environment variable containing token; never argv token",
+    "--timeout": "positive Go duration, default 10s, bounds each HTTP call",
+    "--json": "wire JSON response; data only on stdout"
+  },
+  "commands": [
+    {
+      "usage": "deploypulse deploy <service> --version <version> [--fault-mode <enum>]",
+      "operation_id": "deploy"
+    },
+    {
+      "usage": "deploypulse status <service>",
+      "operation_id": "getStatus"
+    },
+    {
+      "usage": "deploypulse history <service> [--limit 1..100] [--before <deploy_id>]",
+      "operation_id": "getHistory"
+    },
+    {
+      "usage": "deploypulse rollback <service>",
+      "operation_id": "rollback"
+    },
+    {
+      "usage": "deploypulse unlock <service>",
+      "operation_id": "unlock"
+    },
+    {
+      "usage": "deploypulse report <deploy_id> [--format json|markdown]",
+      "operation_id": "getReport"
+    }
+  ],
+  "exit_codes": {
+    "0": "request succeeded; deploy/rollback 202 is admitted, not deployment SUCCEEDED",
+    "1": "transport/server failure or durable evidence unavailable",
+    "2": "invalid arguments, unauthorized/forbidden, not found, no eligible rollback target",
+    "3": "busy/occupied slot or OPEN"
+  },
+  "output": "default aligned tables for management results, Markdown for report; --json emits JSON (conflicts with --format markdown). Errors to stderr; no spinner or mixed stdout for JSON. No Docker/DB access, no automatic retry of mutations."
+}

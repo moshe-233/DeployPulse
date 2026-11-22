@@ -1,0 +1,44 @@
+{
+  "schema_version": 1,
+  "id": "r_22222222222222222222222222222222",
+  "identity": {
+    "service": "demo",
+    "deploy_id": "d_11111111111111111111111111111111",
+    "version": "v2",
+    "slot": "green"
+  },
+  "trigger_source": "alertmanager",
+  "dedup_key": "incident:v1:demo:d_11111111111111111111111111111111:v2:green:observation",
+  "summary": "Synthetic zero-frame schema fixture; not runtime evidence",
+  "created_at": "2026-11-21T01:00:01Z",
+  "event_received_at": "2026-11-21T01:00:01Z",
+  "event_started_at": "2026-11-21T01:00:00Z",
+  "phase": "observation",
+  "inspect": {
+    "status": "unavailable",
+    "unavailable_reason": "container_not_found"
+  },
+  "logs": {
+    "status": "available",
+    "value": [
+      "synthetic fixture; not runtime evidence"
+    ]
+  },
+  "current_cgroup": {
+    "status": "unavailable",
+    "unavailable_reason": "cgroup_path_removed"
+  },
+  "samples": {
+    "sample_interval_ms": 1000,
+    "frames_captured": 0,
+    "last_sample_at": null,
+    "unavailable_reason": "container_exited_before_first_sample",
+    "frames": []
+  },
+  "traffic": {
+    "traffic_observed": false,
+    "p99_seconds": null
+  },
+  "tcp_view": "container_network_namespace",
+  "report_base_path": "reports/r_22222222222222222222222222222222"
+}

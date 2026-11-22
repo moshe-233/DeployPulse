@@ -1,0 +1,276 @@
+{
+  "schema_version": 1,
+  "metrics": [
+    {
+      "name": "deploypulse_container_cpu_usage_seconds_total",
+      "type": "counter",
+      "unit": "seconds",
+      "labels": [
+        "service",
+        "deploy_id",
+        "version",
+        "slot"
+      ],
+      "source": "host proc/cgroup + real SDK",
+      "notes": "Unavailable sample omitted; tcp is network-namespace view."
+    },
+    {
+      "name": "deploypulse_container_memory_bytes",
+      "type": "gauge",
+      "unit": "bytes",
+      "labels": [
+        "service",
+        "deploy_id",
+        "version",
+        "slot"
+      ],
+      "source": "host proc/cgroup + real SDK",
+      "notes": "Unavailable sample omitted; tcp is network-namespace view."
+    },
+    {
+      "name": "deploypulse_container_memory_limit_bytes",
+      "type": "gauge",
+      "unit": "bytes",
+      "labels": [
+        "service",
+        "deploy_id",
+        "version",
+        "slot"
+      ],
+      "source": "observed cgroup memory.max",
+      "notes": "Omit if literal max or unavailable; explicit report unlimited true is distinct from numeric zero; collection_available describes read availability."
+    },
+    {
+      "name": "deploypulse_container_swap_bytes",
+      "type": "gauge",
+      "unit": "bytes",
+      "labels": [
+        "service",
+        "deploy_id",
+        "version",
+        "slot"
+      ],
+      "source": "host proc/cgroup + real SDK",
+      "notes": "Unavailable sample omitted; tcp is network-namespace view."
+    },
+    {
+      "name": "deploypulse_container_fd_count",
+      "type": "gauge",
+      "unit": "count",
+      "labels": [
+        "service",
+        "deploy_id",
+        "version",
+        "slot"
+      ],
+      "source": "host proc/cgroup + real SDK",
+      "notes": "Unavailable sample omitted; tcp is network-namespace view."
+    },
+    {
+      "name": "deploypulse_container_tcp_established",
+      "type": "gauge",
+      "unit": "count",
+      "labels": [
+        "service",
+        "deploy_id",
+        "version",
+        "slot"
+      ],
+      "source": "host proc/cgroup + real SDK",
+      "notes": "Unavailable sample omitted; tcp is network-namespace view."
+    },
+    {
+      "name": "deploypulse_host_cpu_usage_seconds_total",
+      "type": "counter",
+      "unit": "seconds",
+      "labels": [],
+      "source": "host proc/stat, meminfo, statfs, sys/fs/file-nr",
+      "notes": ""
+    },
+    {
+      "name": "deploypulse_host_memory_bytes",
+      "type": "gauge",
+      "unit": "bytes",
+      "labels": [],
+      "source": "host proc/stat, meminfo, statfs, sys/fs/file-nr",
+      "notes": ""
+    },
+    {
+      "name": "deploypulse_host_swap_bytes",
+      "type": "gauge",
+      "unit": "bytes",
+      "labels": [],
+      "source": "host proc/stat, meminfo, statfs, sys/fs/file-nr",
+      "notes": ""
+    },
+    {
+      "name": "deploypulse_host_disk_available_bytes",
+      "type": "gauge",
+      "unit": "bytes",
+      "labels": [],
+      "source": "host proc/stat, meminfo, statfs, sys/fs/file-nr",
+      "notes": ""
+    },
+    {
+      "name": "deploypulse_host_fd_count",
+      "type": "gauge",
+      "unit": "count",
+      "labels": [],
+      "source": "host proc/stat, meminfo, statfs, sys/fs/file-nr",
+      "notes": ""
+    },
+    {
+      "name": "deploypulse_collection_available",
+      "type": "gauge",
+      "unit": "boolean",
+      "labels": [
+        "service",
+        "deploy_id",
+        "version",
+        "slot",
+        "field",
+        "reason"
+      ],
+      "source": "sampler",
+      "notes": "0 unavailable / 1 available. field and reason use bounded enumerations; never zero-fill data metric."
+    },
+    {
+      "name": "deploypulse_deployments_total",
+      "type": "counter",
+      "unit": "count",
+      "labels": [
+        "service",
+        "trigger_type",
+        "result"
+      ],
+      "source": "terminal transaction",
+      "notes": "Exactly once per terminal transition, not each poll."
+    },
+    {
+      "name": "deploypulse_rollbacks_total",
+      "type": "counter",
+      "unit": "count",
+      "labels": [
+        "service",
+        "trigger_type",
+        "result"
+      ],
+      "source": "terminal rollback transaction",
+      "notes": ""
+    },
+    {
+      "name": "deploypulse_rejections_total",
+      "type": "counter",
+      "unit": "count",
+      "labels": [
+        "service",
+        "reason"
+      ],
+      "source": "pre-admission rejection",
+      "notes": ""
+    },
+    {
+      "name": "deploypulse_incidents_total",
+      "type": "counter",
+      "unit": "count",
+      "labels": [
+        "service",
+        "trigger_source"
+      ],
+      "source": "unique persisted incident",
+      "notes": "Post-observation increments too; retry/duplicate does not increment."
+    },
+    {
+      "name": "deploypulse_circuit_open",
+      "type": "gauge",
+      "unit": "boolean",
+      "labels": [
+        "service"
+      ],
+      "source": "services.circuit_state",
+      "notes": ""
+    },
+    {
+      "name": "deploypulse_consecutive_failures",
+      "type": "gauge",
+      "unit": "count",
+      "labels": [
+        "service"
+      ],
+      "source": "services.consecutive_failures",
+      "notes": ""
+    },
+    {
+      "name": "deploypulse_traffic_observed",
+      "type": "gauge",
+      "unit": "boolean",
+      "labels": [
+        "service",
+        "deploy_id",
+        "version",
+        "slot"
+      ],
+      "source": "positive request-counter delta",
+      "notes": ""
+    },
+    {
+      "name": "http_requests_total",
+      "type": "counter",
+      "unit": "count",
+      "labels": [
+        "route",
+        "method",
+        "status"
+      ],
+      "source": "demo-app",
+      "notes": "Fixed route templates only; health and metrics excluded from business alert query."
+    },
+    {
+      "name": "http_request_duration_seconds",
+      "type": "histogram",
+      "unit": "seconds",
+      "labels": [
+        "route",
+        "method"
+      ],
+      "source": "demo-app",
+      "notes": "Standard _bucket/le, _sum, _count; retain le with four target labels in P99 query."
+    },
+    {
+      "name": "http_in_flight_requests",
+      "type": "gauge",
+      "unit": "count",
+      "labels": [],
+      "source": "demo-app",
+      "notes": "Drain fetches directly per old container; finite nonnegative integer; no missing-series=>0 fallback."
+    }
+  ],
+  "histogram_buckets_seconds": [
+    0.005,
+    0.01,
+    0.025,
+    0.05,
+    0.1,
+    0.25,
+    0.5,
+    1,
+    2.5,
+    5,
+    10,
+    30
+  ],
+  "alert_rules": [
+    {
+      "name": "DeployPulseHighLatency",
+      "expr": "histogram_quantile(0.99, sum by (le,service,deploy_id,version,slot) (rate(http_request_duration_seconds_bucket{route=\"/api/ping\"}[15s]))) > 1 and on(service,deploy_id,version,slot) sum by (service,deploy_id,version,slot) (increase(http_requests_total{route=\"/api/ping\"}[15s])) > 0",
+      "for": "15s"
+    },
+    {
+      "name": "DeployPulseHighErrorRate",
+      "expr": "sum by (service,deploy_id,version,slot) (rate(http_requests_total{route=\"/api/ping\",status=~\"5..\"}[15s])) / sum by (service,deploy_id,version,slot) (rate(http_requests_total{route=\"/api/ping\"}[15s])) > 0.05 and on(service,deploy_id,version,slot) sum by (service,deploy_id,version,slot) (increase(http_requests_total{route=\"/api/ping\"}[15s])) > 0",
+      "for": "15s"
+    }
+  ],
+  "unavailable": "Omit data series; emit collection_available with bounded reason. Report JSON null + unavailable reason; never serialize NaN as 0.",
+  "delivery": "file_sd refresh<=scrape_interval; first target active before SWITCHING. Alert evaluation and query lookback latency must be measured against B; declared defaults are not proof of end-to-end timing."
+}

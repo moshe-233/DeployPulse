@@ -1,0 +1,4 @@
+# Stage-two authoring tools only. These are not Go/runtime dependencies.
+jsonschema==4.25.1
+openapi-spec-validator==0.7.2
+PyYAML==6.0.3

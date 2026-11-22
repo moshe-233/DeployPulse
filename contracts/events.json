@@ -1,0 +1,63 @@
+{
+  "schema_version": 1,
+  "identity_labels": [
+    "service",
+    "deploy_id",
+    "version",
+    "slot"
+  ],
+  "docker_labels": [
+    "deploypulse.service",
+    "deploypulse.deploy_id",
+    "deploypulse.slot",
+    "deploypulse.version",
+    "deploypulse.image_sha256"
+  ],
+  "filter_order": [
+    "validate provider payload/body bound and private source or HMAC",
+    "match four identity labels using persisted ownership and event labels; no fresh Inspect before freezing",
+    "ignore resolved, planned shutdown, old tuple; for OBSERVING/SUCCEEDED use switched_at; S6 FAILED uses persisted confirmed-traffic switched_at without observation_deadline",
+    "freeze matching ring immediately before any Docker Inspect; slow Inspect must not evict pre-fault frames",
+    "inspect container and finalize Docker OOM/die classification; provisional provider source is not verified OOM",
+    "read logs(tail<=200), then current cgroup, persist canonical JSON then Markdown",
+    "serialize accepted fault disposition with T9; atomic incident+CAS+counter+lock transaction before cleanup"
+  ],
+  "observation_window": {
+    "start_inclusive": true,
+    "deadline_exclusive": true,
+    "rule": "Process queued valid events received before deadline before T9. Events received at/after deadline cannot retroactively fail a completed deployment. Startup finding a dead OBSERVING container must handle T10 before T9, including expired deadline.",
+    "clock": "Store UTC Unix ms; in-process timers use monotonic time. Wall-clock rollback/startup anomalies are diagnosed, not used to steal locks."
+  },
+  "dedup": {
+    "observation": "incident:v1:<service>:<deploy_id>:<version>:<slot>:observation",
+    "post_observation": "incident:v1:<service>:<deploy_id>:<version>:<slot>:post:<sha256(source|provider_key|starts_at_utc_ns)>",
+    "unobserved_active": "incident:v1:<service>:<deploy_id>:<version>:<slot>:unobserved:<sha256(source|provider_key|starts_at_utc_ns)>",
+    "encoding": "Identifiers cannot contain colon. Hash input is UTF-8 JSON array [source,provider_key,starts_at_RFC3339Nano_UTC], compact separators, no spaces. Incident id r_ + first32 hex SHA256(dedup_key).",
+    "provider_key": {
+      "alertmanager": "fingerprint",
+      "docker_oom": "containerID + : + oom event time RFC3339Nano",
+      "docker_die": "containerID + : + die event time RFC3339Nano"
+    },
+    "notes": "Observation key excludes source/fingerprint/time so P99/5xx/oom/die converge on one failure. Post-window repeated provider event dedups, independent events get new reports; T10 cannot run for terminal states."
+  },
+  "classify": {
+    "oom": "Only Inspect.OOMKilled==true => docker_oom; otherwise never infer OOM from 137.",
+    "die": "Inspect.OOMKilled==false and any unexpected exit, including exit 0, => docker_die. Planned TERM or an explicitly recorded lifecycle stop is ignored.",
+    "unknown": "If required Inspect is lost, return evidence_unavailable with raw source diagnostics; do not invent OOMKilled=false. Keep container/evidence and do not claim classification completed.",
+    "precedence": "Within one observation incident, first serialized event claims key; inspect may promote its report source to docker_oom only on actual OOMKilled proof. Other sources are correlated diagnostics and cannot increment failures again."
+  },
+  "active_terminal_states": {
+    "SUCCEEDED": "record incident+metric only, unchanged state/counters/locks, no auto rollback",
+    "FAILED": "if still serving due to S6, record incident+metric only, unchanged state/counters/locks, no auto rollback"
+  },
+  "git": {
+    "provider": "GitHub push",
+    "id": "d_ + first32 hex SHA256(compact UTF-8 JSON array [service,X-GitHub-Delivery])",
+    "version": "full after commit SHA, 40 or 64 lowercase hex",
+    "routing": "repository.full_name matches exactly one configured service; full ref must be whitelisted; deleted/all-zero after/non-push ignored",
+    "dedup": "Existing deterministic delivery id OR existing webhook row (service,version,created_at>=now-dedup_window); BEGIN IMMEDIATE prevents concurrent duplicates. Existing delivery id never creates a new row even after window.",
+    "checkout": "Host checkout provisioning is external; webhook does not authorize checkout/pull. Build must prove the checked-out commit equals after, reject a dirty or concurrently changing worktree, and build only from a stable snapshot."
+  },
+  "s6_anchor": "On T8 drain_timeout_in_flight atomically persist actual confirmed-traffic switched_at, active_slot=new, status=FAILED and NULL observation_deadline. Terminal active event filter compares startsAt>=switched_at, records unobserved_active incident only. On startup missing anchor is reconciliation_required, never fabricated from receipt time.",
+  "freeze_order": "Every abnormal capture including precheck/switch/terminal active freezes before fresh Inspect; identity checks use already-known ownership and raw provider labels. Classification occurs after freeze, not before."
+}

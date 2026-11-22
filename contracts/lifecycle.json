@@ -1,0 +1,343 @@
+{
+  "schema_version": 1,
+  "states": [
+    "PENDING",
+    "BUILDING",
+    "PRECHECKING",
+    "SWITCHING",
+    "OBSERVING",
+    "SUCCEEDED",
+    "FAILED"
+  ],
+  "legal_edges": [
+    {
+      "id": "T1",
+      "from_state": "PENDING",
+      "to_state": "BUILDING"
+    },
+    {
+      "id": "T2",
+      "from_state": "PENDING",
+      "to_state": "FAILED"
+    },
+    {
+      "id": "T3",
+      "from_state": "BUILDING",
+      "to_state": "PRECHECKING"
+    },
+    {
+      "id": "T4",
+      "from_state": "BUILDING",
+      "to_state": "FAILED"
+    },
+    {
+      "id": "T5",
+      "from_state": "PRECHECKING",
+      "to_state": "SWITCHING"
+    },
+    {
+      "id": "T6",
+      "from_state": "PRECHECKING",
+      "to_state": "FAILED"
+    },
+    {
+      "id": "T7",
+      "from_state": "SWITCHING",
+      "to_state": "OBSERVING"
+    },
+    {
+      "id": "T8",
+      "from_state": "SWITCHING",
+      "to_state": "FAILED"
+    },
+    {
+      "id": "T9",
+      "from_state": "OBSERVING",
+      "to_state": "SUCCEEDED"
+    },
+    {
+      "id": "T10",
+      "from_state": "OBSERVING",
+      "to_state": "FAILED"
+    }
+  ],
+  "matrix": [
+    {
+      "from": "PENDING",
+      "to": "PENDING",
+      "allowed": false
+    },
+    {
+      "from": "PENDING",
+      "to": "BUILDING",
+      "allowed": true
+    },
+    {
+      "from": "PENDING",
+      "to": "PRECHECKING",
+      "allowed": false
+    },
+    {
+      "from": "PENDING",
+      "to": "SWITCHING",
+      "allowed": false
+    },
+    {
+      "from": "PENDING",
+      "to": "OBSERVING",
+      "allowed": false
+    },
+    {
+      "from": "PENDING",
+      "to": "SUCCEEDED",
+      "allowed": false
+    },
+    {
+      "from": "PENDING",
+      "to": "FAILED",
+      "allowed": true
+    },
+    {
+      "from": "BUILDING",
+      "to": "PENDING",
+      "allowed": false
+    },
+    {
+      "from": "BUILDING",
+      "to": "BUILDING",
+      "allowed": false
+    },
+    {
+      "from": "BUILDING",
+      "to": "PRECHECKING",
+      "allowed": true
+    },
+    {
+      "from": "BUILDING",
+      "to": "SWITCHING",
+      "allowed": false
+    },
+    {
+      "from": "BUILDING",
+      "to": "OBSERVING",
+      "allowed": false
+    },
+    {
+      "from": "BUILDING",
+      "to": "SUCCEEDED",
+      "allowed": false
+    },
+    {
+      "from": "BUILDING",
+      "to": "FAILED",
+      "allowed": true
+    },
+    {
+      "from": "PRECHECKING",
+      "to": "PENDING",
+      "allowed": false
+    },
+    {
+      "from": "PRECHECKING",
+      "to": "BUILDING",
+      "allowed": false
+    },
+    {
+      "from": "PRECHECKING",
+      "to": "PRECHECKING",
+      "allowed": false
+    },
+    {
+      "from": "PRECHECKING",
+      "to": "SWITCHING",
+      "allowed": true
+    },
+    {
+      "from": "PRECHECKING",
+      "to": "OBSERVING",
+      "allowed": false
+    },
+    {
+      "from": "PRECHECKING",
+      "to": "SUCCEEDED",
+      "allowed": false
+    },
+    {
+      "from": "PRECHECKING",
+      "to": "FAILED",
+      "allowed": true
+    },
+    {
+      "from": "SWITCHING",
+      "to": "PENDING",
+      "allowed": false
+    },
+    {
+      "from": "SWITCHING",
+      "to": "BUILDING",
+      "allowed": false
+    },
+    {
+      "from": "SWITCHING",
+      "to": "PRECHECKING",
+      "allowed": false
+    },
+    {
+      "from": "SWITCHING",
+      "to": "SWITCHING",
+      "allowed": false
+    },
+    {
+      "from": "SWITCHING",
+      "to": "OBSERVING",
+      "allowed": true
+    },
+    {
+      "from": "SWITCHING",
+      "to": "SUCCEEDED",
+      "allowed": false
+    },
+    {
+      "from": "SWITCHING",
+      "to": "FAILED",
+      "allowed": true
+    },
+    {
+      "from": "OBSERVING",
+      "to": "PENDING",
+      "allowed": false
+    },
+    {
+      "from": "OBSERVING",
+      "to": "BUILDING",
+      "allowed": false
+    },
+    {
+      "from": "OBSERVING",
+      "to": "PRECHECKING",
+      "allowed": false
+    },
+    {
+      "from": "OBSERVING",
+      "to": "SWITCHING",
+      "allowed": false
+    },
+    {
+      "from": "OBSERVING",
+      "to": "OBSERVING",
+      "allowed": false
+    },
+    {
+      "from": "OBSERVING",
+      "to": "SUCCEEDED",
+      "allowed": true
+    },
+    {
+      "from": "OBSERVING",
+      "to": "FAILED",
+      "allowed": true
+    },
+    {
+      "from": "SUCCEEDED",
+      "to": "PENDING",
+      "allowed": false
+    },
+    {
+      "from": "SUCCEEDED",
+      "to": "BUILDING",
+      "allowed": false
+    },
+    {
+      "from": "SUCCEEDED",
+      "to": "PRECHECKING",
+      "allowed": false
+    },
+    {
+      "from": "SUCCEEDED",
+      "to": "SWITCHING",
+      "allowed": false
+    },
+    {
+      "from": "SUCCEEDED",
+      "to": "OBSERVING",
+      "allowed": false
+    },
+    {
+      "from": "SUCCEEDED",
+      "to": "SUCCEEDED",
+      "allowed": false
+    },
+    {
+      "from": "SUCCEEDED",
+      "to": "FAILED",
+      "allowed": false
+    },
+    {
+      "from": "FAILED",
+      "to": "PENDING",
+      "allowed": false
+    },
+    {
+      "from": "FAILED",
+      "to": "BUILDING",
+      "allowed": false
+    },
+    {
+      "from": "FAILED",
+      "to": "PRECHECKING",
+      "allowed": false
+    },
+    {
+      "from": "FAILED",
+      "to": "SWITCHING",
+      "allowed": false
+    },
+    {
+      "from": "FAILED",
+      "to": "OBSERVING",
+      "allowed": false
+    },
+    {
+      "from": "FAILED",
+      "to": "SUCCEEDED",
+      "allowed": false
+    },
+    {
+      "from": "FAILED",
+      "to": "FAILED",
+      "allowed": false
+    }
+  ],
+  "failure_effects": {
+    "T2/T4/T6": {
+      "cli/webhook": "no increment; stable unchanged; release owned lock",
+      "manual_rollback": "no increment; no automatic rollback; release owned lock",
+      "auto_rollback": "OPEN; no recursion; release owned lock"
+    },
+    "T8": {
+      "cli/webhook": "increment; OPEN at threshold or both slots unhealthy; no auto rollback",
+      "manual_rollback": "increment; OPEN at threshold or no usable stable; no auto rollback",
+      "auto_rollback": "OPEN; no recursion; preserve the incoming consecutive_failures count"
+    },
+    "T10": {
+      "cli/webhook": "increment once including cooldown; create rollback only if below threshold, CLOSED, stable verified and cooldown elapsed; otherwise OPEN for threshold or no usable stable",
+      "manual_rollback": "increment, OPEN at threshold; never auto rollback",
+      "auto_rollback": "OPEN, never recurse; preserve the count inherited at lock handover"
+    }
+  },
+  "success_effects": {
+    "cli/webhook": "stable fields=this deployment, failures=0, circuit CLOSED",
+    "auto_rollback": "stable fields and failures unchanged; preserve circuit",
+    "manual_rollback": "stable artifact=target history, stable_deploy_id=this rollback ID; failures unchanged; preserve circuit"
+  },
+  "invariants": [
+    "Domain guard rejects all 39 illegal pairs before side effects; SQL trigger is defense in depth, never a replacement for RowsAffected==1 CAS",
+    "No self-loop update for healthy OBSERVING restart; only rebind owner",
+    "T7 follows confirmed traffic and drain; T9 waits deadline and all accepted faults",
+    "History terminal rows immutable; no deletion or mutation to retroactively fail SUCCEEDED"
+  ],
+  "sources": [
+    "docs/adr/0008-rollback-7-state-flow-and-no-recursive-rollback.md",
+    "docs/adr/0009-circuit-breaker-failure-counting-and-open-boundary.md"
+  ]
+}

@@ -1,0 +1,81 @@
+{
+  "version": 1,
+  "management": {
+    "listen": "127.0.0.1:9080",
+    "token_env": ""
+  },
+  "webhooks": {
+    "listen": "172.30.0.1:9081",
+    "allowed_cidrs": [
+      "172.30.0.0/24"
+    ],
+    "git_secret_env": "DEPLOYPULSE_GIT_SECRET",
+    "dedup_window": "300s",
+    "max_body_bytes": 1048576
+  },
+  "docker": {
+    "host": "unix:///var/run/docker.sock",
+    "network": "deploypulse-net"
+  },
+  "storage": {
+    "path": "/srv/deploypulse/data/deploypulse.sqlite",
+    "busy_timeout_ms": 5000,
+    "max_read_connections": 4
+  },
+  "nginx": {
+    "container": "deploypulse-nginx",
+    "host_config_dir": "/srv/deploypulse/deploy/generated/nginx",
+    "container_config_dir": "/etc/nginx/generated",
+    "traffic_url": "http://127.0.0.1:8080/api/ping",
+    "targets_dir": "/srv/deploypulse/deploy/generated/targets"
+  },
+  "timing": {
+    "max_request_duration": "5s",
+    "app_shutdown_timeout": "10s",
+    "drain_timeout": "15s",
+    "docker_stop_timeout": "20s",
+    "observe_duration": "60s",
+    "scrape_interval": "5s",
+    "eval_interval": "5s",
+    "alert_for": "15s",
+    "group_wait": "5s",
+    "delivery_margin": "15s",
+    "cooldown": "300s",
+    "failure_threshold": 3
+  },
+  "sampling": {
+    "interval": "1s",
+    "capacity": 60,
+    "max_bytes": 2097152
+  },
+  "services": [
+    {
+      "name": "demo",
+      "repository": "moshe-233/DeployPulse",
+      "context_dir": "/srv/deploypulse/demo-app",
+      "dockerfile": "Dockerfile",
+      "branches": [
+        "refs/heads/main"
+      ],
+      "image_prefix": "deploypulse/demo",
+      "memory_bytes": 33554432,
+      "memory_swap_bytes": 33554432,
+      "container_port": 8080,
+      "fault_modes": [
+        "none",
+        "probe_fail",
+        "slow",
+        "error_5xx",
+        "oom"
+      ],
+      "probe": {
+        "kind": "http",
+        "path": "/healthz",
+        "single_timeout": "1s",
+        "interval": "2s",
+        "success_threshold": 3,
+        "precheck_timeout": "30s"
+      }
+    }
+  ]
+}
