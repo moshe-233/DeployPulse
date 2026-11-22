@@ -7,7 +7,7 @@
 - **Append-Only 原则**：已采纳（`Accepted`）的 ADR 正文保持只读；若后续需要变更决策，必须新增一篇 `Superseding` ADR，经人工审批通过后，仅在旧 ADR 顶部补充替代指向并更新本索引。
 - **职责单一**：按 [ADR-018](0018-sdlc-only-document-structure.md) 划分文档边界——交付进度仅在当前阶段文档维护，产品架构与验收红线遵循已生效的 ADR。
 - **实证优先**：研发协作以仓内 SDLC 文档与 `docs/verification/` 下的原始实测证据为准，外部官方文档仅作设计溯源。
-- **待审提案边界**：[ADR-016](0016-review-gates-and-nondestructive-recovery.md) 目前仍处于 `Proposed` 状态。阶段二出口前需明确未实现功能的测试组织策略；在人工正式采纳前，不得将提案视为已生效门禁，也不得将文档整理视同代码契约或业务验收完成。
+- **待审提案边界**：[ADR-016](0016-review-gates-and-nondestructive-recovery.md) 仍处于 `Proposed` 状态，且本轮 `R03` 已明确不采纳其 `acceptance_pending` 标签方案。默认门禁保持全绿，未实现业务继续标记 `not_executed`。
 
 ## 决策索引表
 
@@ -34,3 +34,9 @@
 | **ADR-017** | [0017-repository-local-progress-source.md](0017-repository-local-progress-source.md) | 台账治理 | `Accepted` | 进度与实证边界 | 以仓内 SDLC 文档与 `docs/verification/` 实测证据作为唯一协作依据，当前阶段文档维护唯一交付状态表 |
 | **ADR-018** | [0018-sdlc-only-document-structure.md](0018-sdlc-only-document-structure.md) | 文档结构 | `Accepted` | 生命周期 / 文档职责 | 按 SDLC 组织仓内文档：`README` 负责导航，阶段一维护需求与验收，阶段二维护架构设计与契约状态 |
 | **ADR-019** | [0019-human-controlled-shared-contract-changes.md](0019-human-controlled-shared-contract-changes.md) | 共享契约受控流 | `Accepted` | 路径门禁 / 人工验收 | 扩展共享契约保护，统一主工作树受控提交入口 |
+| **ADR-020** | [0020-drain-and-stop-semantics.md](0020-drain-and-stop-semantics.md) | `R02` | `Accepted for controlled candidate` | `internal/nginx` / `internal/deploy` / 配置 | 保留 S6 自然完成；省略 Nginx worker 强制退出计时，以 SIGTERM 加控制面等待上限收敛旧容器，禁止 SIGKILL |
+| **ADR-021** | [0021-stage-two-test-delivery-policy.md](0021-stage-two-test-delivery-policy.md) | `R03` | `Accepted for controlled candidate` | 阶段二验证 / 阶段三交接 | 默认门禁全绿，未实现业务保持 `not_executed`，不采纳 `acceptance_pending` 标签 |
+| **ADR-022** | [0022-auto-rollback-failure-counting.md](0022-auto-rollback-failure-counting.md) | `R04` | `Accepted for controlled candidate` | `internal/rollback` / `internal/store` | 自动回滚失败保留继承计数、直接 `OPEN`、禁止递归；常规与人工路径按既有规则计数 |
+| **ADR-023** | [0023-unplanned-exit-zero-classification.md](0023-unplanned-exit-zero-classification.md) | `R05` | `Accepted for controlled candidate` | Docker Events / 留证 / 回滚 | 非计划 exit 0 归 `docker_die`；只有真实 `OOMKilled=true` 才归 `docker_oom` |
+| **ADR-024** | [0024-alertmanager-durable-failure-response.md](0024-alertmanager-durable-failure-response.md) | `R06` | `Accepted for controlled candidate` | Alertmanager / API / 存储 | 可处理事件持久化失败返回 `503`；忽略、重复和非法项返回 `200` 摘要并靠持久化去重 |
+| **ADR-025** | [0025-github-webhook-external-source-preparation.md](0025-github-webhook-external-source-preparation.md) | `R07` | `Accepted for controlled candidate` | Git Webhook / 配置 / 构建边界 | v1 只支持 GitHub push；外部流程准备准确源码，控制面验证干净提交并禁止网络 fetch/pull |

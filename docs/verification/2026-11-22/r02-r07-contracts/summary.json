@@ -1,0 +1,30 @@
+{
+  "candidate_base": "e0a82b73836ced0ea07666403dcd66517f99dd59",
+  "source_history": "ai/stage2-contracts@67ea58f77baf263f8ebc7005f29284b0f54591f9",
+  "decisions": {
+    "R02": "A",
+    "R03": "A",
+    "R04": "A",
+    "R05": "A",
+    "R06": "A",
+    "R07": "A",
+    "H01": "retain_and_extract"
+  },
+  "scope": "Contract and candidate-tree verification only; no production runtime acceptance.",
+  "results": {
+    "json_parse": "pass",
+    "wire_check": "pass",
+    "offline_validation": "pass",
+    "python_contract_tests": "pass",
+    "go_mod_download": "pass",
+    "go_mod_verify": "pass",
+    "go_vet": "pass",
+    "go_test_race": "pass",
+    "business_scenarios": "not_executed"
+  },
+  "known_gaps": [
+    "Engine 29.9.3/API 1.56 and CI compatibility remain unverified.",
+    "Nginx, Alertmanager, GitHub checkout, and full S1-S13 runtime paths remain unexecuted.",
+    "F01 final human review and controlled main submission remain pending."
+  ]
+}

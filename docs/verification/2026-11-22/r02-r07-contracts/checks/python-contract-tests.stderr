@@ -1,0 +1,29 @@
+test_acceptance_has_each_required_subcase_with_observable_assertions (test_manifests.Manifests.test_acceptance_has_each_required_subcase_with_observable_assertions) ... ok
+test_cli_operations_resolve_and_future_write_sets_are_disjoint (test_manifests.Manifests.test_cli_operations_resolve_and_future_write_sets_are_disjoint) ... ok
+test_matrix_complete_and_consistent_with_edges (test_manifests.Manifests.test_matrix_complete_and_consistent_with_edges) ... ok
+test_all_schema_definitions_and_example_config (test_schemas.Schemas.test_all_schema_definitions_and_example_config) ... ok
+test_delayed_event_and_unavailable_logs_remain_distinct (test_schemas.Schemas.test_delayed_event_and_unavailable_logs_remain_distinct) ... ok
+test_deploy_rejects_request_build_paths_and_injection (test_schemas.Schemas.test_deploy_rejects_request_build_paths_and_injection) ... ok
+test_file_sd_requires_identity_and_real_container_address (test_schemas.Schemas.test_file_sd_requires_identity_and_real_container_address) ... ok
+test_openapi_valid_and_all_refs_resolve (test_schemas.Schemas.test_openapi_valid_and_all_refs_resolve) ... ok
+test_prometheus_host_metrics_use_private_reachable_listener (test_schemas.Schemas.test_prometheus_host_metrics_use_private_reachable_listener) ... ok
+test_report_records_memory_limit_and_distinguishes_unlimited (test_schemas.Schemas.test_report_records_memory_limit_and_distinguishes_unlimited) ... ok
+test_report_unavailable_never_contains_fake_numeric_zero (test_schemas.Schemas.test_report_unavailable_never_contains_fake_numeric_zero) ... ok
+test_report_zero_frames_and_inspect_unavailable_are_representable (test_schemas.Schemas.test_report_zero_frames_and_inspect_unavailable_are_representable) ... ok
+test_49_state_pairs_and_terminal_immutability (test_storage_contract.StorageContract.test_49_state_pairs_and_terminal_immutability) ... ok
+test_composite_foreign_keys_reject_cross_service_ownership (test_storage_contract.StorageContract.test_composite_foreign_keys_reject_cross_service_ownership) ... ok
+test_concurrent_admission_rolls_back_losing_deployment (test_storage_contract.StorageContract.test_concurrent_admission_rolls_back_losing_deployment) ... ok
+test_exact_four_tables_and_each_connection_pragmas (test_storage_contract.StorageContract.test_exact_four_tables_and_each_connection_pragmas) ... ok
+test_invalid_enum_digest_and_incomplete_stable_tuple_rejected (test_storage_contract.StorageContract.test_invalid_enum_digest_and_incomplete_stable_tuple_rejected) ... ok
+test_s6_persists_switch_anchor_without_an_observation_window (test_storage_contract.StorageContract.test_s6_persists_switch_anchor_without_an_observation_window) ... ok
+test_t10_transaction_failure_preserves_old_lock_and_state (test_storage_contract.StorageContract.test_t10_transaction_failure_preserves_old_lock_and_state) ... ok
+test_unique_incident_key_and_report_path (test_storage_contract.StorageContract.test_unique_incident_key_and_report_path) ... ok
+test_default_and_timing_boundary_rejections (test_validation_tools.ConfigSemantics.test_default_and_timing_boundary_rejections) ... ok
+test_duration_normalization_does_not_rewrite_network_names (test_validation_tools.ConfigSemantics.test_duration_normalization_does_not_rewrite_network_names) ... ok
+test_probe_equality_and_duplicate_service_rejected (test_validation_tools.ConfigSemantics.test_probe_equality_and_duplicate_service_rejected) ... ok
+test_public_management_without_token_and_untrusted_webhook_source (test_validation_tools.ConfigSemantics.test_public_management_without_token_and_untrusted_webhook_source) ... ok
+
+----------------------------------------------------------------------
+Ran 24 tests in 0.298s
+
+OK

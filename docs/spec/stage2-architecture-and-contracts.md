@@ -40,9 +40,9 @@ v1 采用宿主机（Linux + cgroup v2）原生单实例运行 `deploypulsed` �
 | **`T5`** | `PRECHECKING -> SWITCHING` | 新槽容器 HTTP/TCP 健康探针连续成功次数达到阈值（中途单次失败即归零重计） | 保持持锁 |
 | **`T6`** | `PRECHECKING -> FAILED` | 探针超时、新槽容器异常退出或重启中断（`S2`/`S10a`）；仅清理本次 `deploy_id` 的新槽容器及 `file_sd` 目标，保留承载线上流量的旧槽容器与采集目标 | 常规单不计失败次数（`auto_rollback` 直置 `OPEN`）；旧槽线上流量零受损，按 `deploy_id` 释放锁 |
 | **`T7`** | `SWITCHING -> OBSERVING` | `nginx -t -c` 校验通过 → 原子替换配置 → `nginx -s reload` → 实测线上流量已切入新槽 → 确认旧容器在途请求归零后发送 `SIGTERM` 下线旧容器；记录 `switched_at` 与 `observation_deadline`、更新 `active_slot`（含 `S10c` 重启补排空后转入观察） | 持续持有服务锁直至观察窗结束 |
-| **`T8`** | `SWITCHING -> FAILED` | Nginx 配置校验或重载失败（`S12`）、`S10b` 重启回退、双槽皆坏（直置 `OPEN`），或 `S6` 排空超时（保留旧容器禁 `SIGKILL` + 同步更新 `active_slot` + 警示无观察窗保护风险） | 常规单与人工回滚单 `consecutive_failures + 1`（达阈值置 `OPEN`），`auto_rollback` 直置 `OPEN`；`stable_*` 保持不变；按 `deploy_id` 释放锁 |
+| **`T8`** | `SWITCHING -> FAILED` | Nginx 配置校验或重载失败（`S12`）、`S10b` 重启回退、双槽皆坏（直置 `OPEN`），或 `S6` 排空超时（保留旧容器、禁 `SIGKILL`、同步更新 `active_slot`、记录无观察窗保护风险） | 常规单与人工回滚单 `consecutive_failures + 1`（达阈值置 `OPEN`），`auto_rollback` 保持锁移交时的计数并直接 `OPEN`；`stable_*` 保持不变；按 `deploy_id` 释放锁 |
 | **`T9`** | `OBSERVING -> SUCCEEDED` | 观察窗到期且无未决有效故障事件 | `cli`/`webhook` 常规单：推进 `stable_*` 为本单并清零失败计数；`auto_rollback`：保持 `stable_*` 不变且**严禁清零失败计数**；`manual_rollback`：更新 `stable_*` 为目标稳定制品、不清零失败计数、保持原熔断态（如 `OPEN`）；按 `deploy_id` 释放锁 |
-| **`T10`** | `OBSERVING -> FAILED` | 观察窗内收到有效告警、`docker_oom` 或 `docker_die`；必须先冻结采样并落盘报告 | 失败计数 `+1`（冷却期内同样 `+1`）。若满足自动回滚条件，在**单个 SQLite 短事务**内原子完成：原单 CAS 置 `FAILED` + 新建 `PENDING` 态 `auto_rollback` 单 + 将 `service_locks.deploy_id` 改绑至新回滚单；否则更新熔断态（达阈值、无稳定基线或原单为 `auto_rollback` 时置 `OPEN`）并释放锁 |
+| **`T10`** | `OBSERVING -> FAILED` | 观察窗内收到有效告警、`docker_oom` 或 `docker_die`；必须先冻结采样并落盘报告 | 常规/人工单失败计数 `+1`（冷却期内同样 `+1`）。若满足自动回滚条件，在**单个 SQLite 短事务**内原子完成：原单 CAS 置 `FAILED` + 新建 `PENDING` 态 `auto_rollback` 单 + 将 `service_locks.deploy_id` 改绑至新回滚单；自动回滚单失败保持继承计数并直接 `OPEN`，禁止递归；否则更新熔断态（达阈值、无稳定基线或原单为 `auto_rollback` 时置 `OPEN`）并释放锁 |
 
 - **服务锁并发与移交**：服务互斥同时由进程内 per-service 互斥锁与 SQLite `service_locks` 表唯一主键保证；释放锁时必须校验 `WHERE service_name = ? AND deploy_id = ?`。触发自动回滚时通过 `T10` 单短事务原子改绑 `deploy_id`，杜绝锁释放空窗期被外部请求插队；任何 SQL CAS 更新返回 `RowsAffected == 0` 时必须立即中止后续动作。
 - **启动崩溃收敛（`ReconcileOnStartup`）**：控制面启动时通过进程级文件锁防双开，并交叉核验**线上实测流量、Nginx 磁盘配置、Docker 容器状态及 Labels** 三方事实：
@@ -57,17 +57,17 @@ SQLite 数据库严格限定为 4 张核心业务表：`services`、`deployments
 | 契约领域 | 已冻结要求与待落盘契约内容 |
 | :--- | :--- |
 | **REST API 与 CLI** | 覆盖 `deploy`、`status`、`history`、`rollback`、`unlock`、`report` 六类操作；CLI 支持表格与 `--json` 输出。具体路由、请求/响应结构、错误码结构体、入库前同步拒单与异步执行边界待在 OpenAPI/Go 类型与 CLI 参数定义中落盘。 |
-| **Git Webhook** | 遵循 ADR-014：配置 Secret 时强制校验 HMAC-SHA256 签名；构建上下文目录、Dockerfile 与允许触发的分支均受静态白名单约束；非目标分支 Push 返回 `200/202 ignored` 且不建单；相同 `(service, commit_sha)` 或重复投递事件执行短窗幂等去重。具体 Payload 字段、去重窗口时长与响应结构待落盘。 |
-| **Alertmanager 与 Docker Events** | 强制校验 `service/deploy_id/version/slot` 四元标签与 `startsAt >= switched_at`，过滤 `resolved` 及旧版本滞后事件；严格区分 `docker_oom`（`OOMKilled == true`）与 `docker_die`（非 OOM 意外退出）；跨来源持久化 `dedup_key` 拼接与去重规则待落盘。 |
+| **Git Webhook** | 遵循 ADR-014 与 ADR-025：配置 Secret 时强制校验 HMAC-SHA256 签名；v1 只接受 GitHub push，构建上下文目录、Dockerfile 与允许触发的分支均受静态白名单约束；源码由外部流程准备，控制面验证 repository/ref/SHA、干净工作树和稳定快照，不执行网络 fetch/pull；非目标分支 Push 返回 `200/202 ignored` 且不建单；重复投递执行持久化幂等去重。 |
+| **Alertmanager 与 Docker Events** | 强制校验 `service/deploy_id/version/slot` 四元标签与 `startsAt >= switched_at`，过滤 `resolved` 及旧版本滞后事件；严格区分 `docker_oom`（`OOMKilled == true`）与 `docker_die`（`OOMKilled == false` 且任何非计划退出，包括 exit 0）；跨来源持久化 `dedup_key` 拼接与去重规则以 [events.json](../../contracts/events.json) 为准。有效事件持久化失败返回 `503`，已处理/重复/忽略项返回 `200` 摘要。 |
 | **Prometheus 与留证报告** | `/metrics` 暴露宿主机与容器 CPU、内存/Swap、磁盘、FD 以及发布/回滚计数、熔断状态；`file_sd` 目标 JSON 格式、采样元信息、`unavailable` 降级原因、`traffic_observed` 标记以及同源 JSON/Markdown 报告 Schema 待落盘；数据库中 `report_path` 存无后缀基准路径，固定映射 `.json` 与 `.md` 双文件。 |
 | **配置（`config.yaml`）** | 集中声明托管服务白名单与构建来源、监听地址与 Secret、容器内存限额、健康探针、排空/观察/冷却时长、熔断阈值及采样周期；启动时执行静态校验，任何非法配置或违反时序不等式的参数均 fail-fast 拒绝启动。 |
 
 ## 关键子系统设计要点
 
-- **Docker 引擎与镜像指纹**：生产路径使用官方 `github.com/moby/moby/client`（保持默认 API 版本自动协商），在 `go.mod` 中锁定兼容本机 Docker Engine `29.9.3` 的精确版本，严禁 `@latest`。使用预建的自定义桥接网络；镜像构建完成后以 `ImageInspect.ID` 记录真实 SHA-256 摘要，发布与回滚启动容器前必须二次核验摘要，绝不盲信可变 Tag。Go SDK 与 SQLite 驱动的最终版本须经本机实测选定。
-- **Nginx 原子切流与优雅排空**：新槽容器预检连续达标后，通过共享目录挂载（严禁单文件 bind mount 防旧 inode 残留）在同文件系统内生成包含候选 upstream 的完整配置文件，在真实 Nginx 容器内执行 `nginx -t -c` 校验通过后，经 `fsync -> os.Rename -> dir fsync` 原子替换并执行 `nginx -s reload`，随后发起真实 HTTP 探测确认流量已切入新槽。**必须将“磁盘配置文件”、“`reload` 命令返回值”、“当前实际处理流量的 worker”作为三个独立事实分别核验。** 排空阶段通过旧容器 `/metrics` 在途请求数与旧 Nginx worker 存活状态确认连接归零后，再发 `SIGTERM` 停止旧容器；若排空超时则保留旧容器、同步更新 `active_slot` 并显式报告无观察窗保护风险，严禁任由 Docker 宽限期满发送 `SIGKILL` 后谎报成功。
+- **Docker 引擎与镜像指纹**：生产路径使用官方 `github.com/moby/moby/client`（保持默认 API 版本自动协商），锁定已通过 R01 探针的精确版本，严禁 `@latest`。本次证据覆盖 Engine `29.10.0/API 1.57`；历史 Engine `29.9.3/API 1.56` 与 CI 兼容性仍须单独验证。使用预建的自定义桥接网络；镜像构建完成后以 `ImageInspect.ID` 记录真实 SHA-256 摘要，发布与回滚启动容器前必须二次核验摘要，绝不盲信可变 Tag。
+- **Nginx 原子切流与优雅排空**：新槽容器预检连续达标后，通过共享目录挂载（严禁单文件 bind mount 防旧 inode 残留）在同文件系统内生成包含候选 upstream 的完整配置文件，在真实 Nginx 容器内执行 `nginx -t -c` 校验通过后，经 `fsync -> os.Rename -> dir fsync` 原子替换并执行 `nginx -s reload`，随后发起真实 HTTP 探测确认流量已切入新槽。**必须将“磁盘配置文件”、“`reload` 命令返回值”、“当前实际处理流量的 worker”作为三个独立事实分别核验。** 配置省略 Nginx worker 强制退出计时；排空阶段通过旧容器 `/metrics` 在途请求数与旧 Nginx worker 存活状态确认连接归零后，再经真实 SDK 发送 `SIGTERM` 并在控制面等待上限内观察退出；若排空超时则保留旧容器、同步更新 `active_slot` 并显式报告无观察窗保护风险，严禁任由 Docker 宽限期满发送 `SIGKILL` 后谎报成功。
 - **环形采样与故障留证**：新槽容器在 `PRECHECKING` 启动时即开启 Docker Events 订阅与有界 `RingBuffer[Snapshot]` 周期采样。收到异常信号后，严格按「冻结采样缓冲 → `ContainerInspect` → `ContainerLogs(tail=200)` → 读取 cgroup v2 计数 → 落盘 `.json`/`.md` 报告并写库」的顺序执行，**全部完成后方可删除异常容器**。`/proc` 不可读或容器 `< 200ms` 瞬亡时标记 `status: "unavailable"` 及原因，严禁填 `0`。严格区分 cgroup v2 `memory.events`（层级汇总）与 `memory.events.local`（本容器本级）；`/proc/<pid>/net/tcp` 须如实标注为容器网络命名空间（netns）级 socket 视图。零流量产生的 `NaN` 严禁伪装为 `0ms` 健康延迟。
-- **防雪崩回滚与熔断器**：v1 仅在 `OBSERVING` 观察窗内触发自动回滚；滞后事件过滤、持久化 `dedup_key` 去重与冷却窗口同时生效（冷却期内仅抑制新建自动回滚单，仍照常留证并累加失败计数）。自动回滚失败时直接置为 `OPEN` 且严禁递归；自动回滚成功时**不清零**连续失败计数；人工回滚自动选取历史上一合格稳定版本，在 `OPEN` 态下可执行人工回滚止血但完成后仍维持 `OPEN`；仅人工执行 `deploypulse unlock` 可解除 `OPEN` 并清零失败计数。观察窗结束（`SUCCEEDED`）后的异常仅留证打点，不改写终态、不自动回滚。
+- **防雪崩回滚与熔断器**：v1 仅在 `OBSERVING` 观察窗内触发自动回滚；滞后事件过滤、持久化 `dedup_key` 去重与冷却窗口同时生效（冷却期内仅抑制新建自动回滚单，仍照常留证并累加失败计数）。自动回滚失败时保持继承计数、直接置为 `OPEN` 且严禁递归；自动回滚成功时**不清零**连续失败计数；人工回滚自动选取历史上一合格稳定版本，在 `OPEN` 态下可执行人工回滚止血但完成后仍维持 `OPEN`；仅人工执行 `deploypulse unlock` 可解除 `OPEN` 并清零失败计数。观察窗结束（`SUCCEEDED`）后的异常仅留证打点，不改写终态、不自动回滚。
 - **Demo 标靶与日志规范**：`demo-app` 提供 `/healthz`、`/api/ping`、`/metrics`（暴露 HTTP 状态码计数、延迟 Histogram、在途请求数 Gauge），收到 `SIGINT`/`SIGTERM` 时调用 `http.Server.Shutdown(ctx)` 优雅排空；内置 `probe_fail`、`slow`、`error_5xx`、`oom` 四种故障模式（其中 `oom` 模式分配内存后逐页写入以触发真实内核 OOM）。控制面统一使用 `log/slog` 输出结构化 JSON 日志，通过根 Context 管理取消与优雅退出。
 - **监控栈与交付流水线**：Docker Compose 提供 Prometheus、告警规则、Alertmanager 与 Grafana Provisioning 预置面板；`file_sd` 目标文件原子写入共享挂载目录并随容器生命周期同步增删。后续通过 Makefile 统一封装 `build`、`vet`、`test`、`race`、`compose-up`、`drill`、`clean` 入口；GitHub Actions CI 覆盖静态检查、竞态测试、多阶段镜像体积与 SHA-256 校验及端到端回归测试。
 
@@ -78,7 +78,7 @@ SQLite 数据库严格限定为 4 张核心业务表：`services`、`deployments
 | 约束类别 | 硬性数学不等式 / 准入门槛 | 默认配置基线 |
 | :--- | :--- | :--- |
 | **SQLite 运行基线** | `sqlite_version() >= 3.51.3`；所有连接启用 WAL + `foreign_keys = ON` + `busy_timeout >= 5000ms`；单次写事务 `< 100ms` 且严禁跨外部 I/O | `busy_timeout = 5000ms` |
-| **不等式 A（排空退出链）** | `0 < max_request_duration < app_shutdown_timeout < drain_timeout < docker_stop_timeout`，且 `max_request_duration <= nginx_worker_shutdown_timeout <= drain_timeout` | `5s < 10s < 15s < 20s`；`worker_shutdown = 15s` |
+| **不等式 A（排空退出链）** | `0 < max_request_duration < app_shutdown_timeout < drain_timeout < docker_stop_timeout`；Nginx worker 强制退出计时禁用，`docker_stop_timeout` 仅表示控制面发送 `SIGTERM` 后的等待上限，不得触发 Engine `SIGKILL` | `5s < 10s < 15s < 20s`；`worker_shutdown = disabled` |
 | **不等式 B（观察告警链）** | `observe_duration > scrape_interval + alert_for + group_wait + safety_margin`（其中 `safety_margin = scrape_interval + eval_interval + delivery_margin`） | `60s > 5s + 15s + 5s + 25s = 50s` |
 | **健康探针 / 冷却 / 采样** | `probe_single_timeout <= precheck_timeout`，且 `probe_interval * probe_success_threshold < precheck_timeout`；单容器 `RingBuffer` 内存 `<= 2 MiB` | 探针 `1s / 2s / 3次 / 30s`；`cooldown = 300s`（演练 `30~60s`）；熔断阈值 `3`；采样 `1s × 60帧` |
 
@@ -90,17 +90,17 @@ SQLite 数据库严格限定为 4 张核心业务表：`services`、`deployments
 
 | 阶段二交付物 | 当前状态 | 完成判定标准 |
 | :--- | :--- | :--- |
-| **架构约束、范围与技术决策** | 已就绪（本文、阶段一文档及生效 ADR）；正式代码契约待落盘 | 架构不变量与阶段一需求双向可追溯，关键未决设计完成裁决 |
-| **最小 Go 模块、领域接口与状态类型** | 部分落盘：`go.mod`/`go.sum` 与 [R01 隔离依赖探针](../verification/2026-11-22/r01-probe/README.md)；领域接口与状态类型仍待落盘 | 初始化最小 `go.mod`；包依赖边界与接口定义编译通过，49 对状态迁移的校验预期明确 |
-| **SQLite 四表 DDL、DAO 接口与事务约定** | 待落盘 | SQL 迁移可正常解析与执行，表结构满足 ADR-006，服务锁、CAS 与持久化去重边界可测 |
-| **REST / Webhook / CLI / 指标 / 报告契约** | 待落盘 | OpenAPI/JSON Schema 与 Go 类型校验通过；错误码、四元身份标签、幂等去重及 `unavailable` 降级语义完整 |
-| **配置类型与 `config.yaml` 样例** | 待落盘 | 默认基线与不等式 A/B/探针校验逻辑一致，非法配置有明确的拒绝断言 |
-| **验证设计与阶段三实现交接** | 待完成 | `S1～S13` 场景映射、故障注入点、未实现功能的测试组织策略及模块并行写集合全部确定 |
+| **架构约束、范围与技术决策** | R02-R07 已由人工裁决，Superseding ADR 候选已准备；待主线受控提交 | 架构不变量与阶段一需求双向可追溯，关键未决设计完成裁决 |
+| **最小 Go 模块、领域接口与状态类型** | `go.mod`/`go.sum` 与 R01 探针已在 main；领域接口与状态类型已形成候选 | 初始化最小 `go.mod`；包依赖边界与接口定义编译通过，49 对状态迁移的校验预期明确 |
+| **SQLite 四表 DDL、DAO 接口与事务约定** | 已形成候选：四表 DDL、DAO 边界、CAS/锁移交约定；待主线受控提交 | SQL 迁移可正常解析与执行，表结构满足 ADR-006，服务锁、CAS 与持久化去重边界可测 |
+| **REST / Webhook / CLI / 指标 / 报告契约** | 已形成候选：OpenAPI、wire 类型、事件/报告/指标 Schema；待主线受控提交 | OpenAPI/JSON Schema 与 Go 类型校验通过；错误码、四元身份标签、幂等去重及 `unavailable` 降级语义完整 |
+| **配置类型与 `config.yaml` 样例** | 已形成候选：严格配置 Schema、R02/R07 规则和示例；待主线受控提交 | 默认基线与不等式 A/B/探针校验逻辑一致，非法配置有明确的拒绝断言 |
+| **验证设计与阶段三实现交接** | R03 已裁决为默认全绿；S1-S13 仍 `not_executed`；写集合已按保护边界修订 | `S1～S13` 场景映射、故障注入点、未实现功能的测试组织策略及模块并行写集合全部确定 |
 
-**待裁决事项**：
-1. R01 精确依赖及证据以 `go.mod`/`go.sum` 和 [隔离探针](../verification/2026-11-22/r01-probe/README.md) 为准；当前实测 Engine 为 `29.10.0`/API `1.57`，历史 `29.9.3`/API `1.56` 兼容性仍未实测。生产适配器、CI 与完整业务验收尚未完成。
-2. REST/Webhook 详细路由与错误结构、跨源事件 `dedup_key` 拼接格式、`/metrics` 指标名与同源报告 Schema、各内部包接口签名及研发写集合划分。
-3. 尚未实现功能的验收测试如何进入 `main` 分支：[ADR-016](../adr/0016-review-gates-and-nondestructive-recovery.md) 提出的构建标签隔离与清单登记方案目前仍为 `Proposed`（待人工审批），不自动生效；鉴于 `main` 分支要求默认检查全绿，不能将默认失败的测试直接合入 `main`。该策略须在阶段二出口前由人工裁决，并将“通过”、“失败”、“未执行”严格区分记录。
+**当前交付边界**：
+1. R01 精确依赖及证据以 `main` 的 `go.mod`/`go.sum` 和 [隔离探针](../verification/2026-11-22/r01-probe/README.md) 为准；当前实测 Engine 为 `29.10.0`/API `1.57`，历史 `29.9.3`/API `1.56` 兼容性仍未实测。生产适配器、CI 与完整业务验收尚未完成。
+2. R02-R07 的产品路线已裁决，候选定义见 `contracts/` 与 ADR-020～ADR-025；候选尚未进入 main，不能视为阶段二出口完成。
+3. F01 仍待完整候选审查、受控 main 提交和同步复验；S1-S13 保持 `not_executed`，不以契约检查通过替代业务验收。
 
 **阶段二出口条件**：上表所列契约产物全部落盘且通过编译/校验，无阻碍编码的设计冲突，需求与验收场景可完整追溯，并经人工审查通过后方可进入阶段三（注：阶段二契约编译通过仅代表设计就绪，不代表业务功能已完成）。
 

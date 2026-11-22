@@ -1,6 +1,7 @@
 # ADR-009：`consecutive_failures` 全路径计数规则与熔断 `OPEN` 态操作边界
 
 - **状态**：`Accepted`
+- **替代指向**：R04 的自动回滚失败计数由 [ADR-022](0022-auto-rollback-failure-counting.md) supersede；其余常规/人工计数规则继续有效。
 - **日期**：`2026-11-20`
 - **对应议题**：`Q09`
 - **作用范围**：`internal/rollback`（事件去重、冷却与熔断）、`internal/deploy`（`T1`/`T4`/`T6`/`T8`/`T9`/`T10`）、`internal/api`

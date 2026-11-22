@@ -1,0 +1,52 @@
+=== RUN   TestSQLitePoolAndReopenedConnections
+    dependencies_test.go:83: round=0 physical_connection=0 sqlite=3.54.1 WAL=wal FK=1 busy=5000 NORMAL=1
+    dependencies_test.go:83: round=0 physical_connection=1 sqlite=3.54.1 WAL=wal FK=1 busy=5000 NORMAL=1
+    dependencies_test.go:83: round=0 physical_connection=2 sqlite=3.54.1 WAL=wal FK=1 busy=5000 NORMAL=1
+    dependencies_test.go:83: round=0 physical_connection=3 sqlite=3.54.1 WAL=wal FK=1 busy=5000 NORMAL=1
+    dependencies_test.go:83: round=1 physical_connection=0 sqlite=3.54.1 WAL=wal FK=1 busy=5000 NORMAL=1
+    dependencies_test.go:83: round=1 physical_connection=1 sqlite=3.54.1 WAL=wal FK=1 busy=5000 NORMAL=1
+    dependencies_test.go:83: round=1 physical_connection=2 sqlite=3.54.1 WAL=wal FK=1 busy=5000 NORMAL=1
+    dependencies_test.go:83: round=1 physical_connection=3 sqlite=3.54.1 WAL=wal FK=1 busy=5000 NORMAL=1
+--- PASS: TestSQLitePoolAndReopenedConnections (0.01s)
+=== RUN   TestSQLiteCandidateDDLAndCASContention
+    dependencies_test.go:157: CAS N=12 winner=1 rejected=11 unhandled_errors=0
+--- PASS: TestSQLiteCandidateDDLAndCASContention (0.04s)
+=== RUN   TestSQLiteServiceLockContention
+    dependencies_test.go:195: lock N=12 winner=1 constraint_conflicts=11 unhandled_busy=0
+--- PASS: TestSQLiteServiceLockContention (0.03s)
+=== RUN   TestSQLiteAtomicRollbackHandover
+    dependencies_test.go:247: handover committed=false original=OBSERVING owner=bad rollback_rows=0 sample_duration=10.321451ms
+    dependencies_test.go:247: handover committed=true original=FAILED owner=rb rollback_rows=1 sample_duration=5.593144ms
+--- PASS: TestSQLiteAtomicRollbackHandover (0.04s)
+=== RUN   TestYAMLStrictAndJSONMapping
+=== RUN   TestYAMLStrictAndJSONMapping/nested_unknown
+=== RUN   TestYAMLStrictAndJSONMapping/nested_duplicate
+=== RUN   TestYAMLStrictAndJSONMapping/multiple
+=== RUN   TestYAMLStrictAndJSONMapping/empty_second
+=== RUN   TestYAMLStrictAndJSONMapping/unknown
+=== RUN   TestYAMLStrictAndJSONMapping/duplicate
+=== NAME  TestYAMLStrictAndJSONMapping
+    dependencies_test.go:309: KnownFields, duplicate detection, explicit second-document check and underscored YAML/JSON mapping verified; production Config loader not implemented
+--- PASS: TestYAMLStrictAndJSONMapping (0.00s)
+    --- PASS: TestYAMLStrictAndJSONMapping/nested_unknown (0.00s)
+    --- PASS: TestYAMLStrictAndJSONMapping/nested_duplicate (0.00s)
+    --- PASS: TestYAMLStrictAndJSONMapping/multiple (0.00s)
+    --- PASS: TestYAMLStrictAndJSONMapping/empty_second (0.00s)
+    --- PASS: TestYAMLStrictAndJSONMapping/unknown (0.00s)
+    --- PASS: TestYAMLStrictAndJSONMapping/duplicate (0.00s)
+PASS
+ok  	github.com/moshe-233/DeployPulse/docs/verification/2026-11-22/r01-probe	1.144s
+?   	github.com/moshe-233/DeployPulse/internal/api	[no test files]
+?   	github.com/moshe-233/DeployPulse/internal/client	[no test files]
+=== RUN   TestExampleRoundTripsWithoutFieldLoss
+--- PASS: TestExampleRoundTripsWithoutFieldLoss (0.00s)
+PASS
+ok  	github.com/moshe-233/DeployPulse/internal/config	1.009s
+?   	github.com/moshe-233/DeployPulse/internal/deploy	[no test files]
+?   	github.com/moshe-233/DeployPulse/internal/docker	[no test files]
+?   	github.com/moshe-233/DeployPulse/internal/domain	[no test files]
+?   	github.com/moshe-233/DeployPulse/internal/nginx	[no test files]
+?   	github.com/moshe-233/DeployPulse/internal/observability	[no test files]
+?   	github.com/moshe-233/DeployPulse/internal/rollback	[no test files]
+?   	github.com/moshe-233/DeployPulse/internal/store	[no test files]
+?   	github.com/moshe-233/DeployPulse/internal/wire	[no test files]

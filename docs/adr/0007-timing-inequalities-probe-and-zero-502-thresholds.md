@@ -1,6 +1,7 @@
 # ADR-007：时序数学不等式、健康探针、冷却/熔断与零 502 压测门槛
 
 - **状态**：`Accepted`
+- **替代指向**：R02 的 worker 与停止语义由 [ADR-020](0020-drain-and-stop-semantics.md) supersede；其余观察告警与探针约束继续有效。
 - **日期**：`2026-11-20`
 - **对应议题**：`Q07`
 - **作用范围**：`internal/config/`、`deploy/`、`internal/deploy/`、`internal/nginx/`、`scripts/bench_zero_502.py`

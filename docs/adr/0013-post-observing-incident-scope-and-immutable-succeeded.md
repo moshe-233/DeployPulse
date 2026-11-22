@@ -1,6 +1,7 @@
 # ADR-013：观察窗外异常处置边界、`SUCCEEDED` 终态不可变与采样降级规范
 
 - **状态**：`Accepted`
+- **替代指向**：R05 关于非计划 exit 0 的分类由 [ADR-023](0023-unplanned-exit-zero-classification.md) supersede；终态不可变与观察窗外边界继续有效。
 - **日期**：`2026-11-20`
 - **对应议题**：`Q13`
 - **作用范围**：`internal/rollback`（事件过滤、冷却与熔断）、`internal/observability`（环形采样、留证报告）、`internal/store`

@@ -1,0 +1,8 @@
+json-parse	0
+wire-check	0
+offline-validation	0
+python-contract-tests	0
+go-mod-download	0
+go-mod-verify	0
+go-vet	0
+go-test-race	0

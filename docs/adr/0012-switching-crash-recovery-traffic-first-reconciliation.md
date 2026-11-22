@@ -1,6 +1,7 @@
 # ADR-012：`SWITCHING` 崩溃重启三方交叉核验与实测流量优先的收敛决策树
 
 - **状态**：`Accepted`
+- **替代指向**：R05 关于非计划 exit 0 的分类由 [ADR-023](0023-unplanned-exit-zero-classification.md) 补充并 supersede 本文的退出码边界；流量优先收敛树继续有效。
 - **日期**：`2026-11-20`
 - **对应议题**：`Q12`
 - **作用范围**：`internal/deploy`（`ReconcileOnStartup`、崩溃重启收敛）、`internal/nginx`、`internal/store`

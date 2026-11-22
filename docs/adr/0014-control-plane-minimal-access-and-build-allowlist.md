@@ -1,6 +1,7 @@
 # ADR-014：控制面最小访问面鉴权与构建输入静态白名单边界
 
 - **状态**：`Accepted`
+- **替代指向**：R06 的 Alertmanager 持久化响应由 [ADR-024](0024-alertmanager-durable-failure-response.md) 补充，R07 的 GitHub 源码准备责任由 [ADR-025](0025-github-webhook-external-source-preparation.md) supersede 本文未定义的边界；其余最小访问面与白名单规则继续有效。
 - **日期**：`2026-11-20`
 - **对应议题**：`Q14`
 - **作用范围**：`internal/api`（REST API 与 Webhook）、`internal/config`（配置白名单校验）、`cmd/deploypulse`（CLI 客户端）

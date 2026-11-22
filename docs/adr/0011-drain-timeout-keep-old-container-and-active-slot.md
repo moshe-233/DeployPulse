@@ -1,6 +1,7 @@
 # ADR-011：排空超时保留旧容器不强杀与 `active_slot` 同步策略
 
 - **状态**：`Accepted`
+- **替代指向**：R02 的排空与停止机制由 [ADR-020](0020-drain-and-stop-semantics.md) supersede；`active_slot` 与 S6 失败处置继续有效。
 - **日期**：`2026-11-20`
 - **对应议题**：`Q11`
 - **作用范围**：`internal/nginx`（Nginx 切流与排空）、`internal/deploy`（`T8`、状态机）、`demo-app`

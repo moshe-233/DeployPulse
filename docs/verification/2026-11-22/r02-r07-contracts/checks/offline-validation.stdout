@@ -1,0 +1,2 @@
+OpenAPI, JSON Schemas, generated wire types and offline config rules: PASS
+Filesystem/secrets, production Go drivers, SDK, HTTP and business scenarios: NOT EXECUTED
