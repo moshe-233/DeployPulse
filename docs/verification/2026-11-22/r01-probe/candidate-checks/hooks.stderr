@@ -1,0 +1,37 @@
+test_ai_branch_with_same_named_tag_still_blocked (__main__.PreCommitTests.test_ai_branch_with_same_named_tag_still_blocked) ... ok
+test_ai_new_evidence_blocked (__main__.PreCommitTests.test_ai_new_evidence_blocked) ... ok
+test_ai_newline_protected_path_blocked (__main__.PreCommitTests.test_ai_newline_protected_path_blocked) ... ok
+test_ai_normal_source_change_allowed (__main__.PreCommitTests.test_ai_normal_source_change_allowed) ... ok
+test_ai_protected_edit_blocked (__main__.PreCommitTests.test_ai_protected_edit_blocked) ... ok
+test_ai_protected_rename_out_blocked (__main__.PreCommitTests.test_ai_protected_rename_out_blocked) ... ok
+test_ai_rename_into_protected_path_blocked (__main__.PreCommitTests.test_ai_rename_into_protected_path_blocked) ... ok
+test_ai_similarly_named_file_allowed (__main__.PreCommitTests.test_ai_similarly_named_file_allowed) ... ok
+test_ai_unicode_protected_path_blocked (__main__.PreCommitTests.test_ai_unicode_protected_path_blocked) ... ok
+test_config_implementation_and_ordinary_tests_allowed (__main__.PreCommitTests.test_config_implementation_and_ordinary_tests_allowed) ... ok
+test_contract_changes_blocked_including_rename_and_type (__main__.PreCommitTests.test_contract_changes_blocked_including_rename_and_type) ... ok
+test_contract_rename_in_blocked (__main__.PreCommitTests.test_contract_rename_in_blocked) ... ok
+test_corrupt_index_fails_closed (__main__.PreCommitTests.test_corrupt_index_fails_closed) ... ok
+test_detached_contract_change_blocked (__main__.PreCommitTests.test_detached_contract_change_blocked) ... ok
+test_detached_evidence_edit_blocked (__main__.PreCommitTests.test_detached_evidence_edit_blocked) ... ok
+test_integration_check_rejects_staged_contract_on_main (__main__.PreCommitTests.test_integration_check_rejects_staged_contract_on_main) ... ok
+test_main_automatic_merge_cannot_import_contracts (__main__.PreCommitTests.test_main_automatic_merge_cannot_import_contracts) ... ok
+test_main_contract_commit_allowed (__main__.PreCommitTests.test_main_contract_commit_allowed) ... ok
+test_main_control_edit_allowed (__main__.PreCommitTests.test_main_control_edit_allowed) ... ok
+test_main_evidence_delete_blocked (__main__.PreCommitTests.test_main_evidence_delete_blocked) ... ok
+test_main_evidence_edit_blocked (__main__.PreCommitTests.test_main_evidence_edit_blocked) ... ok
+test_main_evidence_rename_out_blocked (__main__.PreCommitTests.test_main_evidence_rename_out_blocked) ... ok
+test_main_evidence_type_change_blocked (__main__.PreCommitTests.test_main_evidence_type_change_blocked) ... ok
+test_main_manual_merge_cannot_import_contracts (__main__.PreCommitTests.test_main_manual_merge_cannot_import_contracts) ... ok
+test_main_new_evidence_allowed (__main__.PreCommitTests.test_main_new_evidence_allowed) ... ok
+test_main_ordinary_merge_allowed (__main__.PreCommitTests.test_main_ordinary_merge_allowed) ... ok
+test_missing_protection_list_fails_closed (__main__.PreCommitTests.test_missing_protection_list_fails_closed) ... ok
+test_other_branch_prefix_has_no_exemption (__main__.PreCommitTests.test_other_branch_prefix_has_no_exemption) ... ok
+test_rebase_onto_approved_main_preserves_contract (__main__.PreCommitTests.test_rebase_onto_approved_main_preserves_contract) ... ok
+test_shared_contract_paths_blocked (__main__.PreCommitTests.test_shared_contract_paths_blocked) ... ok
+test_stage_two_has_no_contract_exemption (__main__.PreCommitTests.test_stage_two_has_no_contract_exemption) ... ok
+test_unstaged_protected_edit_is_not_committed (__main__.PreCommitTests.test_unstaged_protected_edit_is_not_committed) ... ok
+
+----------------------------------------------------------------------
+Ran 32 tests in 2.037s
+
+OK

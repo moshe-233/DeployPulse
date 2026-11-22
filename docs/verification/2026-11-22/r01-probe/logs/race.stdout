@@ -1,0 +1,38 @@
+=== RUN   TestSQLitePoolAndReopenedConnections
+    dependencies_test.go:83: round=0 physical_connection=0 sqlite=3.54.1 WAL=wal FK=1 busy=5000 NORMAL=1
+    dependencies_test.go:83: round=0 physical_connection=1 sqlite=3.54.1 WAL=wal FK=1 busy=5000 NORMAL=1
+    dependencies_test.go:83: round=0 physical_connection=2 sqlite=3.54.1 WAL=wal FK=1 busy=5000 NORMAL=1
+    dependencies_test.go:83: round=0 physical_connection=3 sqlite=3.54.1 WAL=wal FK=1 busy=5000 NORMAL=1
+    dependencies_test.go:83: round=1 physical_connection=0 sqlite=3.54.1 WAL=wal FK=1 busy=5000 NORMAL=1
+    dependencies_test.go:83: round=1 physical_connection=1 sqlite=3.54.1 WAL=wal FK=1 busy=5000 NORMAL=1
+    dependencies_test.go:83: round=1 physical_connection=2 sqlite=3.54.1 WAL=wal FK=1 busy=5000 NORMAL=1
+    dependencies_test.go:83: round=1 physical_connection=3 sqlite=3.54.1 WAL=wal FK=1 busy=5000 NORMAL=1
+--- PASS: TestSQLitePoolAndReopenedConnections (0.02s)
+=== RUN   TestSQLiteCandidateDDLAndCASContention
+    dependencies_test.go:157: CAS N=12 winner=1 rejected=11 unhandled_errors=0
+--- PASS: TestSQLiteCandidateDDLAndCASContention (0.04s)
+=== RUN   TestSQLiteServiceLockContention
+    dependencies_test.go:195: lock N=12 winner=1 constraint_conflicts=11 unhandled_busy=0
+--- PASS: TestSQLiteServiceLockContention (0.03s)
+=== RUN   TestSQLiteAtomicRollbackHandover
+    dependencies_test.go:247: handover committed=false original=OBSERVING owner=bad rollback_rows=0 sample_duration=9.062413ms
+    dependencies_test.go:247: handover committed=true original=FAILED owner=rb rollback_rows=1 sample_duration=4.354779ms
+--- PASS: TestSQLiteAtomicRollbackHandover (0.04s)
+=== RUN   TestYAMLStrictAndJSONMapping
+=== RUN   TestYAMLStrictAndJSONMapping/unknown
+=== RUN   TestYAMLStrictAndJSONMapping/duplicate
+=== RUN   TestYAMLStrictAndJSONMapping/nested_unknown
+=== RUN   TestYAMLStrictAndJSONMapping/nested_duplicate
+=== RUN   TestYAMLStrictAndJSONMapping/multiple
+=== RUN   TestYAMLStrictAndJSONMapping/empty_second
+=== NAME  TestYAMLStrictAndJSONMapping
+    dependencies_test.go:309: KnownFields, duplicate detection, explicit second-document check and underscored YAML/JSON mapping verified; production Config loader not implemented
+--- PASS: TestYAMLStrictAndJSONMapping (0.00s)
+    --- PASS: TestYAMLStrictAndJSONMapping/unknown (0.00s)
+    --- PASS: TestYAMLStrictAndJSONMapping/duplicate (0.00s)
+    --- PASS: TestYAMLStrictAndJSONMapping/nested_unknown (0.00s)
+    --- PASS: TestYAMLStrictAndJSONMapping/nested_duplicate (0.00s)
+    --- PASS: TestYAMLStrictAndJSONMapping/multiple (0.00s)
+    --- PASS: TestYAMLStrictAndJSONMapping/empty_second (0.00s)
+PASS
+ok  	github.com/moshe-233/DeployPulse/probe	1.146s

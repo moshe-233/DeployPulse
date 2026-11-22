@@ -1,0 +1,66 @@
+[
+  {
+    "name": "download",
+    "argv": [
+      "go",
+      "mod",
+      "download"
+    ],
+    "exit_code": 0,
+    "elapsed_seconds": 0.008
+  },
+  {
+    "name": "verify",
+    "argv": [
+      "go",
+      "mod",
+      "verify"
+    ],
+    "exit_code": 0,
+    "elapsed_seconds": 0.916
+  },
+  {
+    "name": "tidy-diff",
+    "argv": [
+      "go",
+      "mod",
+      "tidy",
+      "-diff"
+    ],
+    "exit_code": 0,
+    "elapsed_seconds": 0.066
+  },
+  {
+    "name": "vet",
+    "argv": [
+      "go",
+      "vet",
+      "./..."
+    ],
+    "exit_code": 0,
+    "elapsed_seconds": 0.216
+  },
+  {
+    "name": "race",
+    "argv": [
+      "go",
+      "test",
+      "-count=1",
+      "-v",
+      "-race",
+      "./..."
+    ],
+    "exit_code": 0,
+    "elapsed_seconds": 1.969
+  },
+  {
+    "name": "hooks",
+    "argv": [
+      "python3",
+      ".githooks/tests/test_pre_commit.py",
+      "-v"
+    ],
+    "exit_code": 0,
+    "elapsed_seconds": 2.118
+  }
+]

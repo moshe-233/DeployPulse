@@ -1,0 +1,33 @@
+{
+  "base_image": "sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec",
+  "build_json_frames": 16,
+  "built_image": "sha256:96f53172015bf7358ddceb0fad81b3da345a076d1f89a60679ef3895479dbd73",
+  "cleanup_verified": true,
+  "daemon_api": "1.57",
+  "engine": "29.10.0",
+  "negotiated_client_api": "1.57",
+  "network_id": "faa71fa335ee667acd5781b072c4cb0ff820567e39409954580ea231fd877e3f",
+  "run_id": "deploypulse-r01-1795308591572793015",
+  "runs": [
+    {
+      "container_id": "d0ed2224bef08ab711a3246b4e4f5a3575667ae9c6d9bae793921fb7c28fa714",
+      "event_start_ns": 1795308592358386044,
+      "exit": 0,
+      "mode": "SIGTERM",
+      "replayed_start_ns": 1795308592358386044,
+      "stats_memory_limit": 67108864,
+      "stop_elapsed_ms": 1035,
+      "term_handler_observed": true
+    },
+    {
+      "container_id": "ce4fee7b6eabf9defc53b6a8e4c1781054346bd0852b9e4f27d23d23cccd8495",
+      "event_start_ns": 1795308593720992082,
+      "exit": 0,
+      "mode": "StopMinusOne",
+      "replayed_start_ns": 1795308593720992082,
+      "stats_memory_limit": 67108864,
+      "stop_elapsed_ms": 1045,
+      "term_handler_observed": true
+    }
+  ]
+}

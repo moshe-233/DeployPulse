@@ -1,0 +1,211 @@
+{
+  "kind": "r01_reviewed_dependency_probe",
+  "date": "2026-11-22",
+  "base_main": "d1f40b5868f12d905c5f6d21de30c611aba2b74d",
+  "candidate_head": "67ea58f77baf263f8ebc7005f29284b0f54591f9",
+  "authorization": "A-group isolated probes and preparation of main candidate only; no main application/commit authorization",
+  "results": {
+    "sqlite_runtime": "3.54.1",
+    "physical_connections": 8,
+    "connection_rounds": 2,
+    "cas": {
+      "contenders": 12,
+      "winners": 1,
+      "rejected": 11
+    },
+    "lock": {
+      "contenders": 12,
+      "winners": 1,
+      "rejected": 11
+    },
+    "atomic_handover": [
+      "rollback",
+      "commit"
+    ],
+    "race": "passed",
+    "cgo_disabled": "passed",
+    "yaml_strict_cases": 6
+  },
+  "docker": {
+    "base_image": "sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec",
+    "build_json_frames": 16,
+    "built_image": "sha256:96f53172015bf7358ddceb0fad81b3da345a076d1f89a60679ef3895479dbd73",
+    "cleanup_verified": true,
+    "daemon_api": "1.57",
+    "engine": "29.10.0",
+    "negotiated_client_api": "1.57",
+    "network_id": "faa71fa335ee667acd5781b072c4cb0ff820567e39409954580ea231fd877e3f",
+    "run_id": "deploypulse-r01-1795308591572793015",
+    "runs": [
+      {
+        "container_id": "d0ed2224bef08ab711a3246b4e4f5a3575667ae9c6d9bae793921fb7c28fa714",
+        "event_start_ns": 1795308592358386044,
+        "exit": 0,
+        "mode": "SIGTERM",
+        "replayed_start_ns": 1795308592358386044,
+        "stats_memory_limit": 67108864,
+        "stop_elapsed_ms": 1035,
+        "term_handler_observed": true
+      },
+      {
+        "container_id": "ce4fee7b6eabf9defc53b6a8e4c1781054346bd0852b9e4f27d23d23cccd8495",
+        "event_start_ns": 1795308593720992082,
+        "exit": 0,
+        "mode": "StopMinusOne",
+        "replayed_start_ns": 1795308593720992082,
+        "stats_memory_limit": 67108864,
+        "stop_elapsed_ms": 1045,
+        "term_handler_observed": true
+      }
+    ]
+  },
+  "commands": [
+    {
+      "name": "vet",
+      "argv": [
+        "go",
+        "vet",
+        "./..."
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 0.164
+    },
+    {
+      "name": "race",
+      "argv": [
+        "go",
+        "test",
+        "-count=1",
+        "-v",
+        "-race",
+        "./..."
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 1.968
+    },
+    {
+      "name": "docker",
+      "argv": [
+        "go",
+        "run",
+        "-race",
+        "./probe"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 4.976
+    },
+    {
+      "name": "purego",
+      "argv": [
+        "go",
+        "test",
+        "-count=1",
+        "-v",
+        "./probe"
+      ],
+      "env": {
+        "CGO_ENABLED": "0"
+      },
+      "exit_code": 0
+    },
+    {
+      "name": "verify",
+      "argv": [
+        "go",
+        "mod",
+        "verify"
+      ],
+      "env": {},
+      "exit_code": 0
+    }
+  ],
+  "ddl_fixture": {
+    "source": "internal/store/migrations/0001_initial.sql",
+    "commit": "67ea58f77baf263f8ebc7005f29284b0f54591f9",
+    "sha256": "019293fb1586e45b6dd2039b75d84c31eefa65bafa7d437d64a9c7062ada36fe",
+    "accepted_contract": false
+  },
+  "limits": [
+    "Engine 29.9.3/API 1.56 not exercised",
+    "No CI runner/long-running load/business acceptance",
+    "No production Config or DAO/SDK adapter implemented",
+    "R02-R07 and F01 remain undecided"
+  ],
+  "corrections": [
+    "Earlier probe only read connection 0; replaced by all-connection/reopen checks",
+    "Earlier immediate event cancellation was not reconnection evidence; replaced by actual event overlap replay",
+    "Earlier no-test-files command was not race execution; replaced by real tests",
+    "Empty dependency-only main tree returns 1 for BOTH vet and test; revised candidate contains actual reproducible probes, not placeholders"
+  ],
+  "candidate_tree_checks": [
+    {
+      "name": "download",
+      "argv": [
+        "go",
+        "mod",
+        "download"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 0.008
+    },
+    {
+      "name": "verify",
+      "argv": [
+        "go",
+        "mod",
+        "verify"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 0.916
+    },
+    {
+      "name": "tidy-diff",
+      "argv": [
+        "go",
+        "mod",
+        "tidy",
+        "-diff"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 0.066
+    },
+    {
+      "name": "vet",
+      "argv": [
+        "go",
+        "vet",
+        "./..."
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 0.216
+    },
+    {
+      "name": "race",
+      "argv": [
+        "go",
+        "test",
+        "-count=1",
+        "-v",
+        "-race",
+        "./..."
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 1.969
+    },
+    {
+      "name": "hooks",
+      "argv": [
+        "python3",
+        ".githooks/tests/test_pre_commit.py",
+        "-v"
+      ],
+      "exit_code": 0,
+      "elapsed_seconds": 2.118
+    }
+  ],
+  "isolated_module": "/home/mio/dev/worktrees/deploypulse-work/.scratch/r01-reviewed-nrv_nrxl",
+  "source_sha256": {
+    "docker_probe.go": "e0ddb269cb906f75d18649a181bfa7cd38d608354e94cff362f6936b2b1f184e",
+    "dependencies_test.go": "c93ea0658926fc2fbc0e2119530e01f07b651ea5e17104f9e78c0a6316b78cf1"
+  }
+}

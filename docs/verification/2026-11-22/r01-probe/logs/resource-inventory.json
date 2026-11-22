@@ -1,0 +1,47 @@
+[
+  {
+    "kind": "containers",
+    "argv": [
+      "docker",
+      "ps",
+      "-a",
+      "--filter",
+      "label=deploypulse.r01.probe_run=deploypulse-r01-1795308591572793015",
+      "--format",
+      "{{.ID}}"
+    ],
+    "exit_code": 0,
+    "stdout": "",
+    "stderr": ""
+  },
+  {
+    "kind": "networks",
+    "argv": [
+      "docker",
+      "network",
+      "ls",
+      "--filter",
+      "label=deploypulse.r01.probe_run=deploypulse-r01-1795308591572793015",
+      "--format",
+      "{{.ID}}"
+    ],
+    "exit_code": 0,
+    "stdout": "",
+    "stderr": ""
+  },
+  {
+    "kind": "images",
+    "argv": [
+      "docker",
+      "image",
+      "ls",
+      "--filter",
+      "label=deploypulse.r01.probe_run=deploypulse-r01-1795308591572793015",
+      "--format",
+      "{{.ID}}"
+    ],
+    "exit_code": 0,
+    "stdout": "",
+    "stderr": ""
+  }
+]
