@@ -1,6 +1,6 @@
 # DeployPulse 阶段二正式技术契约入口
 
-此目录存放可编译或可校验的契约及设计说明。**当前阶段与交付状态仍分别以根 README 和 `docs/spec/stage2-architecture-and-contracts.md:87` 为准**。本分支是待人工审阅的契约候选，不能仅因下述检查通过就认定已通过阶段出口。
+此目录存放已提交到 `main` 的阶段二正式契约及设计说明。**当前阶段与交付状态仍分别以根 README 和 `docs/spec/stage2-architecture-and-contracts.md:87` 为准**。阶段二出口已通过，阶段三实现必须遵循这里的 SSOT。
 
 | 领域 | 唯一技术定义与用途 |
 | :--- | :--- |
@@ -12,7 +12,7 @@
 | 留证与动态采集 | [report.schema.json](report.schema.json)、[file-sd.schema.json](file-sd.schema.json)、[events.json](events.json)、[metrics.json](metrics.json) |
 | CLI | [cli.json](cli.json)：六命令、参数、输出、退出码，路由引用 OpenAPI operationId |
 | 验证设计与阶段三交接 | [acceptance.json](acceptance.json)：完整场景断言、故障注入、证据要求；[implementation-order.json](implementation-order.json)：先后关系、独立写集合与门槛 |
-| 人工裁决 | [decisions.json](decisions.json) 与 [dependencies.json](dependencies.json)：记录 R01 已提交及 R02-R07/H01 已批准的候选边界；F01 仍需最终包审查 |
+| 人工裁决 | [decisions.json](decisions.json) 与 [dependencies.json](dependencies.json)：记录 R01-R07、H01 和 F01 的裁决及 `main` 提交记录 |
 
 ## 本阶段检查
 
@@ -44,6 +44,6 @@ git diff --check
 
 ## 人工整合边界
 
-本候选不修改 `AGENTS.md`、规约、钩子或旧 ADR 正文以外的历史文件，不执行 main 合并或远端推送。R02-R07 的决策已由人工确认，但候选仍须完成最终包审查、补齐必要 Superseding ADR、追加验证证据并由人工授权 `main` 受控提交；本候选落盘不等于阶段二出口或阶段三开工。
+本次受控提交不修改 `AGENTS.md`、规约或钩子，也不改写旧 ADR 的历史正文。R02-R07 的 Superseding ADR、契约和验证证据已按人工授权提交到 `main`，阶段二出口已经完成，阶段三实现不得绕过这些冻结边界。
 
 R03 已选择默认检查全绿的 A 方案：此候选只提交可执行的契约验证，业务验收写为断言设计并标为 `not_executed`；不添加 `acceptance_pending` 标签、不跳过失败测试，不把未执行业务场景算作通过。实现任务中新增业务测试必须经历真实断言 RED→GREEN 后与实现一起进入候选合并。

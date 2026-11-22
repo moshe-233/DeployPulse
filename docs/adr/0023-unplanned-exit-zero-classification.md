@@ -1,6 +1,6 @@
 # ADR-023：非计划 exit 0 的容器故障分类
 
-- **状态**：`Accepted for controlled main candidate`（人工于 `2026-11-22` 裁决；尚未提交 `main`）
+- **状态**：`Accepted`（人工于 `2026-11-22` 裁决，并已在 `main` 的 `a8c2baf`、`65c1fa8` 分批提交）
 - **Superseding**：[ADR-013](0013-post-observing-incident-scope-and-immutable-succeeded.md) 的非零退出限制，并澄清 [ADR-012](0012-switching-crash-recovery-traffic-first-reconciliation.md) 的异常退出边界
 - **关联裁决**：`R05 = A`
 

@@ -1,6 +1,6 @@
 # ADR-021：阶段二测试交付策略
 
-- **状态**：`Accepted for controlled main candidate`（人工于 `2026-11-22` 裁决；尚未提交 `main`）
+- **状态**：`Accepted`（人工于 `2026-11-22` 裁决，并已在 `main` 的 `a8c2baf`、`65c1fa8` 分批提交）
 - **关联提案**：[ADR-016](0016-review-gates-and-nondestructive-recovery.md) 保持 `Proposed`，其 `acceptance_pending` 标签方案不采纳
 - **关联裁决**：`R03 = A`
 

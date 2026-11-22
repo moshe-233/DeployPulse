@@ -1,6 +1,6 @@
 # ADR-025：GitHub Webhook 的外部源码准备
 
-- **状态**：`Accepted for controlled main candidate`（人工于 `2026-11-22` 裁决；尚未提交 `main`）
+- **状态**：`Accepted`（人工于 `2026-11-22` 裁决，并已在 `main` 的 `a8c2baf`、`65c1fa8` 分批提交）
 - **Superseding**：[ADR-014](0014-control-plane-minimal-access-and-build-allowlist.md) 中未定义的源码准备责任
 - **关联裁决**：`R07 = A`
 

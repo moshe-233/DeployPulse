@@ -1,6 +1,6 @@
 # ADR-024：Alertmanager 持久化失败响应
 
-- **状态**：`Accepted for controlled main candidate`（人工于 `2026-11-22` 裁决；尚未提交 `main`）
+- **状态**：`Accepted`（人工于 `2026-11-22` 裁决，并已在 `main` 的 `a8c2baf`、`65c1fa8` 分批提交）
 - **Superseding**：[ADR-014](0014-control-plane-minimal-access-and-build-allowlist.md) 中未定义的 Alertmanager 持久化失败响应边界
 - **关联裁决**：`R06 = A`
 

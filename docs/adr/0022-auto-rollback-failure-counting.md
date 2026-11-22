@@ -1,6 +1,6 @@
 # ADR-022：自动回滚失败的连续失败计数
 
-- **状态**：`Accepted for controlled main candidate`（人工于 `2026-11-22` 裁决；尚未提交 `main`）
+- **状态**：`Accepted`（人工于 `2026-11-22` 裁决，并已在 `main` 的 `a8c2baf`、`65c1fa8` 分批提交）
 - **Superseding**：[ADR-009](0009-circuit-breaker-failure-counting-and-open-boundary.md) 与 [ADR-010](0010-atomic-service-lock-handover-on-auto-rollback.md) 中未限定 `trigger_type` 的计数表述
 - **关联裁决**：`R04 = A`
 

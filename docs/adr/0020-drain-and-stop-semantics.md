@@ -1,6 +1,6 @@
 # ADR-020：排空边界与容器停止语义
 
-- **状态**：`Accepted for controlled main candidate`（人工于 `2026-11-22` 裁决；尚未提交 `main`）
+- **状态**：`Accepted`（人工于 `2026-11-22` 裁决，并已在 `main` 的 `a8c2baf`、`65c1fa8` 分批提交）
 - **Superseding**：[ADR-007](0007-timing-inequalities-probe-and-zero-502-thresholds.md) 的 worker 时限约束与 [ADR-011](0011-drain-timeout-keep-old-container-and-active-slot.md) 的停止细节
 - **关联裁决**：`R02 = A`
 

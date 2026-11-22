@@ -161,7 +161,6 @@
     }
   ],
   "unresolved": [
-    "R01: Engine 29.9.3/API 1.56 and CI compatibility remain unverified; current evidence covers Engine 29.10.0/API 1.57 only.",
-    "F01: final contract package still requires human review and controlled submission to main."
+    "R01: Engine 29.9.3/API 1.56 and CI compatibility remain unverified; current evidence covers Engine 29.10.0/API 1.57 only."
   ]
 }
