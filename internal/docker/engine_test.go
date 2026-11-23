@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/moby/moby/api/types/events"
 	"github.com/moby/moby/client"
 	"github.com/moshe-233/DeployPulse/internal/domain"
 )
@@ -885,6 +886,44 @@ func TestEventsPropagatesEOFAndCloseAfterTerminalError(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("Close() hung after terminal EOF")
+	}
+}
+
+func TestEventStreamCloseAfterObservedTerminalErrorCancelsAndPreservesError(t *testing.T) {
+	terminal := errors.New("terminal transport error")
+	messages := make(chan events.Message)
+	errs := make(chan error, 1)
+	errs <- terminal
+	canceled := make(chan struct{})
+	requestDone := make(chan struct{})
+	go func() {
+		<-canceled
+		close(requestDone)
+		close(errs)
+	}()
+	stream := &eventStream{
+		cancel:   func() { close(canceled) },
+		messages: messages,
+		errs:     errs,
+	}
+
+	if _, err := stream.Next(context.Background()); !errors.Is(err, terminal) {
+		t.Fatalf("Next() error = %v, want terminal error", err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- stream.Close() }()
+	select {
+	case err := <-done:
+		if !errors.Is(err, terminal) {
+			t.Fatalf("Close() error = %v, want original terminal error", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("Close() hung waiting for the request to terminate")
+	}
+	select {
+	case <-requestDone:
+	case <-time.After(time.Second):
+		t.Fatal("Close() did not cancel the request")
 	}
 }
 

@@ -527,19 +527,20 @@ func (s *eventStream) Close() error {
 	s.mu.Lock()
 	terminal := s.terminal
 	s.mu.Unlock()
-	if terminal != nil {
-		return terminal
-	}
 	if s.cancel != nil {
 		s.cancel()
 	}
+	var streamErr error
 	for err := range s.errs {
-		if err != nil {
-			terminal = err
+		if streamErr == nil && err != nil {
+			streamErr = err
 		}
 	}
 	if terminal == nil {
-		terminal = io.EOF
+		terminal = streamErr
+		if terminal == nil {
+			terminal = io.EOF
+		}
 	}
 	s.mu.Lock()
 	s.terminal = terminal
