@@ -3,17 +3,20 @@ package docker
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"maps"
+	"net/http"
 	"os"
 	"slices"
 	"strconv"
 	"strings"
 
 	cerrdefs "github.com/containerd/errdefs"
+	"github.com/docker/go-connections/sockets"
 	"github.com/moby/moby/api/pkg/stdcopy"
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/jsonstream"
@@ -25,7 +28,8 @@ import (
 
 // Adapter owns the direct Docker Engine SDK client used by the adapter layer.
 type Adapter struct {
-	client *client.Client
+	client    *client.Client
+	transport *http.Transport
 }
 
 // New creates an Engine adapter for host and verifies that the daemon is
@@ -38,27 +42,52 @@ func New(ctx context.Context, host string) (*Adapter, error) {
 		return nil, errors.New("docker: host must not be empty")
 	}
 
-	apiClient, err := client.New(client.WithHost(host))
+	adapter, err := newEngineAdapter(host)
 	if err != nil {
 		return nil, fmt.Errorf("docker: create client: %w", err)
 	}
 
-	if _, err := apiClient.Ping(ctx, client.PingOptions{NegotiateAPIVersion: true}); err != nil {
-		_ = apiClient.Close()
+	if _, err := adapter.client.Ping(ctx, client.PingOptions{NegotiateAPIVersion: true}); err != nil {
+		_ = adapter.Close()
 		return nil, fmt.Errorf("docker: negotiate API version: %w", err)
 	}
-	if _, err := apiClient.ServerVersion(ctx, client.ServerVersionOptions{}); err != nil {
-		_ = apiClient.Close()
+	if _, err := adapter.client.ServerVersion(ctx, client.ServerVersionOptions{}); err != nil {
+		_ = adapter.Close()
 		return nil, fmt.Errorf("docker: query server version: %w", err)
 	}
 
-	return &Adapter{client: apiClient}, nil
+	return adapter, nil
+}
+
+func newEngineAdapter(host string) (*Adapter, error) {
+	hostURL, err := client.ParseHostURL(host)
+	if err != nil {
+		return nil, err
+	}
+	// Keep the SDK's socket and HTTP defaults. The wrapper only observes
+	// ExecInspect bodies for which the caller explicitly requests evidence.
+	transport := &http.Transport{}
+	if err := sockets.ConfigureTransport(transport, hostURL.Scheme, hostURL.Host); err != nil {
+		return nil, err
+	}
+	apiClient, err := client.New(client.WithHost(host), client.WithHTTPClient(&http.Client{
+		Transport:     execInspectTransport{transport},
+		CheckRedirect: client.CheckRedirect,
+	}))
+	if err != nil {
+		return nil, err
+	}
+	return &Adapter{client: apiClient, transport: transport}, nil
 }
 
 // Close releases resources owned by the underlying SDK client.
 func (a *Adapter) Close() error {
 	if a == nil || a.client == nil {
 		return nil
+	}
+	if a.transport != nil {
+		// The SDK closes only transports it sees as a bare *http.Transport.
+		a.transport.CloseIdleConnections()
 	}
 	return a.client.Close()
 }
@@ -237,6 +266,9 @@ func (a *Adapter) Inspect(ctx context.Context, id string) (Container, error) {
 	if err != nil {
 		return Container{}, fmt.Errorf("docker: inspect container %q: %w", id, err)
 	}
+	if err := validateInspectState(result.Raw); err != nil {
+		return Container{}, fmt.Errorf("docker: inspect container %q: %w", id, err)
+	}
 	return mapInspect(result.Container)
 }
 
@@ -330,18 +362,117 @@ func (a *Adapter) Exec(ctx context.Context, id string, command []string) (ExecRe
 	stop := context.AfterFunc(ctx, attached.Close)
 	defer stop()
 	var out, errOut bytes.Buffer
-	_, err = stdcopy.StdCopy(&out, &errOut, attached.Reader)
+	var frames execFrameBoundary
+	_, err = stdcopy.StdCopy(&out, &errOut, io.TeeReader(attached.Reader, &frames))
 	if ctx.Err() != nil {
 		return ExecResult{}, fmt.Errorf("docker: read exec output: %w", ctx.Err())
 	}
 	if err != nil {
 		return ExecResult{}, fmt.Errorf("docker: read exec output: %w", err)
 	}
-	inspected, err := a.client.ExecInspect(ctx, created.ID, client.ExecInspectOptions{})
+	if frames.headerBytes != 0 || frames.payloadLeft != 0 {
+		return ExecResult{}, fmt.Errorf("docker: read exec output: %w", io.ErrUnexpectedEOF)
+	}
+	var raw bytes.Buffer
+	inspectCtx := context.WithValue(ctx, execInspectCaptureKey{}, &raw)
+	inspected, err := a.client.ExecInspect(inspectCtx, created.ID, client.ExecInspectOptions{})
 	if err != nil {
 		return ExecResult{}, fmt.Errorf("docker: inspect exec: %w", err)
 	}
+	var facts struct {
+		Running  *bool
+		ExitCode *int
+	}
+	if err := json.Unmarshal(raw.Bytes(), &facts); err != nil {
+		return ExecResult{}, fmt.Errorf("docker: inspect exec %q: %w: decode state: %w", created.ID, domain.ErrEvidenceUnavailable, err)
+	}
+	if inspected.Running || facts.Running == nil || facts.ExitCode == nil {
+		return ExecResult{}, fmt.Errorf("docker: inspect exec %q: %w: exit not confirmed", created.ID, domain.ErrEvidenceUnavailable)
+	}
 	return ExecResult{ExitCode: inspected.ExitCode, Stdout: out.Bytes(), Stderr: errOut.Bytes()}, nil
+}
+
+type execInspectCaptureKey struct{}
+
+type execInspectBody struct {
+	io.Reader
+	io.Closer
+}
+
+type execInspectTransport struct{ base *http.Transport }
+
+// ExecInspectResult normalizes a null exit code to zero. Capture the wire
+// response only for this call as the SDK reads it, retaining SDK body ownership.
+func (t execInspectTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := t.base.RoundTrip(req)
+	if err == nil && resp.StatusCode == http.StatusOK && resp.Body != nil {
+		if dst, ok := req.Context().Value(execInspectCaptureKey{}).(*bytes.Buffer); ok {
+			resp.Body = execInspectBody{Reader: io.TeeReader(resp.Body, dst), Closer: resp.Body}
+		}
+	}
+	return resp, err
+}
+
+// stdcopy treats EOF mid-frame as a clean stream end. Track only the framing
+// boundary; stdcopy still decodes and routes all output.
+type execFrameBoundary struct {
+	header      [8]byte
+	headerBytes int
+	payloadLeft uint32
+}
+
+func (f *execFrameBoundary) Write(p []byte) (int, error) {
+	n := len(p)
+	for len(p) > 0 {
+		if f.payloadLeft != 0 {
+			size := min(uint64(f.payloadLeft), uint64(len(p)))
+			f.payloadLeft -= uint32(size)
+			p = p[size:]
+			continue
+		}
+		size := copy(f.header[f.headerBytes:], p)
+		f.headerBytes += size
+		p = p[size:]
+		if f.headerBytes == len(f.header) {
+			f.payloadLeft = binary.BigEndian.Uint32(f.header[4:])
+			f.headerBytes = 0
+		}
+	}
+	return n, nil
+}
+
+func validateInspectState(raw json.RawMessage) error {
+	var facts struct {
+		State *struct {
+			Running   *bool
+			OOMKilled *bool
+			Pid       *int
+			ExitCode  *int
+		}
+	}
+	if err := json.Unmarshal(raw, &facts); err != nil {
+		return fmt.Errorf("%w: decode State: %w", domain.ErrEvidenceUnavailable, err)
+	}
+	if facts.State == nil {
+		return fmt.Errorf("%w: absent or null State", domain.ErrEvidenceUnavailable)
+	}
+	var missing []string
+	if facts.State.Running == nil {
+		missing = append(missing, "Running")
+	}
+	if facts.State.OOMKilled == nil {
+		missing = append(missing, "OOMKilled")
+	}
+	if facts.State.Pid == nil {
+		missing = append(missing, "Pid")
+	}
+	if facts.State.ExitCode == nil {
+		missing = append(missing, "ExitCode")
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("%w: absent or null State fields: %s", domain.ErrEvidenceUnavailable, strings.Join(missing, ", "))
+	}
+	return nil
 }
 
 func mapInspect(value container.InspectResponse) (Container, error) {
@@ -364,21 +495,26 @@ func mapInspect(value container.InspectResponse) (Container, error) {
 		if value.HostConfig != nil {
 			mode = string(value.HostConfig.NetworkMode)
 		}
-		for _, name := range slices.Sorted(maps.Keys(value.NetworkSettings.Networks)) {
-			endpoint := value.NetworkSettings.Networks[name]
-			if endpoint == nil || !endpoint.IPAddress.IsValid() {
-				continue
-			}
-			if mode == name || (mode != "" && mode == endpoint.NetworkID) {
-				result.Address = endpoint.IPAddress.String()
-				break
-			}
-			if result.Address == "" {
-				result.Address = endpoint.IPAddress.String()
-			}
-		}
+		result.Address = endpointAddress(value.NetworkSettings.Networks, mode)
 	}
 	return result, nil
+}
+
+func endpointAddress(endpoints map[string]*network.EndpointSettings, mode string) string {
+	if endpoint, ok := endpoints[mode]; mode != "" && ok {
+		if endpoint != nil && endpoint.IPAddress.IsValid() && !endpoint.IPAddress.IsUnspecified() {
+			return endpoint.IPAddress.String()
+		}
+		return ""
+	}
+	for _, name := range slices.Sorted(maps.Keys(endpoints)) {
+		endpoint := endpoints[name]
+		if endpoint != nil && (mode == "" || mode == endpoint.NetworkID) &&
+			endpoint.IPAddress.IsValid() && !endpoint.IPAddress.IsUnspecified() {
+			return endpoint.IPAddress.String()
+		}
+	}
+	return ""
 }
 
 func readCgroupPath(pid int) (string, error) {

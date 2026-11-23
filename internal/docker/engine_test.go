@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -93,22 +94,12 @@ func TestContainerCreateUsesImmutableImageAndOwnershipConfiguration(t *testing.T
 }
 
 func TestContainerLifecycleMapsInspectListSignalWaitAndStart(t *testing.T) {
-	pid := os.Getpid()
-	cgroup, err := os.ReadFile("/proc/self/cgroup")
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, cgroupPath, found := strings.Cut(strings.TrimSpace(string(cgroup)), "0::")
-	if !found {
-		t.Skip("host does not expose a cgroup v2 path")
-	}
-
 	adapter, _ := newHTTPAdapter(t, func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodPost && r.URL.Path == "/containers/c-1/start":
 			w.WriteHeader(http.StatusNoContent)
 		case r.Method == http.MethodGet && r.URL.Path == "/containers/c-1/json":
-			_, _ = io.WriteString(w, `{"Id":"c-1","Image":"`+testImageDigest+`","State":{"Running":true,"OOMKilled":true,"Pid":`+fmt.Sprint(pid)+`,"ExitCode":9},"Config":{"Labels":{"deploypulse.service":"payments","deploypulse.deploy_id":"deploy-123","deploypulse.slot":"blue","deploypulse.version":"v7","deploypulse.image_sha256":"`+testImageDigest+`"}},"NetworkSettings":{"Networks":{"network-1":{"IPAddress":"10.0.0.8"}}}}`)
+			_, _ = io.WriteString(w, `{"Id":"c-1","Image":"`+testImageDigest+`","State":{"Running":true,"OOMKilled":true,"Pid":0,"ExitCode":9},"Config":{"Labels":{"deploypulse.service":"payments","deploypulse.deploy_id":"deploy-123","deploypulse.slot":"blue","deploypulse.version":"v7","deploypulse.image_sha256":"`+testImageDigest+`"}},"NetworkSettings":{"Networks":{"network-1":{"IPAddress":"10.0.0.8"}}}}`)
 		case r.Method == http.MethodGet && r.URL.Path == "/containers/json":
 			var filters map[string]map[string]bool
 			if err := json.Unmarshal([]byte(r.URL.Query().Get("filters")), &filters); err != nil ||
@@ -136,7 +127,7 @@ func TestContainerLifecycleMapsInspectListSignalWaitAndStart(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Inspect() error = %v", err)
 	}
-	if got.ID != "c-1" || got.Identity != testIdentity || got.ImageSHA256 != testImageDigest || got.Address != "10.0.0.8" || got.PID != pid || got.CgroupPath != cgroupPath || !got.Running || !got.OOMKilled || got.ExitCode != 9 {
+	if got.ID != "c-1" || got.Identity != testIdentity || got.ImageSHA256 != testImageDigest || got.Address != "10.0.0.8" || got.PID != 0 || got.CgroupPath != "" || !got.Running || !got.OOMKilled || got.ExitCode != 9 {
 		t.Fatalf("Inspect() = %#v", got)
 	}
 	managed, err := adapter.ListManaged(context.Background(), "payments")
@@ -170,23 +161,10 @@ func TestContainerExecUsesStdCopyAndInspectsExitCode(t *testing.T) {
 			if err := json.NewDecoder(r.Body).Decode(&request); err != nil || request.Detach || request.Tty {
 				t.Errorf("exec attach request = %+v, error = %v", request, err)
 			}
-			h, ok := w.(http.Hijacker)
-			if !ok {
-				t.Error("test server does not support hijacking")
-				return
-			}
-			conn, rw, err := h.Hijack()
-			if err != nil {
-				t.Error(err)
-				return
-			}
-			defer conn.Close()
-			_, _ = rw.WriteString("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: tcp\r\nContent-Type: application/vnd.docker.multiplexed-stream\r\n\r\n")
 			var stream bytes.Buffer
 			writeExecFrame(&stream, 1, []byte("out"))
 			writeExecFrame(&stream, 2, []byte("err"))
-			_, _ = rw.Write(stream.Bytes())
-			_ = rw.Flush()
+			writeHijackedExec(t, w, stream.Bytes())
 		default:
 			http.NotFound(w, r)
 		}
@@ -249,13 +227,172 @@ func TestContainerRemoveChecksOwnershipBeforeDeletingWithoutForce(t *testing.T) 
 	}
 }
 
+func TestInspectReadsLivePIDCgroup(t *testing.T) {
+	pid := os.Getpid()
+	cgroup, err := os.ReadFile("/proc/self/cgroup")
+	if err != nil {
+		t.Skipf("host cgroup unavailable: %v", err)
+	}
+	_, cgroupPath, found := strings.Cut(strings.TrimSpace(string(cgroup)), "0::")
+	if !found {
+		t.Skip("host does not expose a cgroup v2 path")
+	}
+
+	adapter, _ := newHTTPAdapter(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = fmt.Fprintf(w, `{"Id":"live","State":{"Running":true,"OOMKilled":false,"Pid":%d,"ExitCode":0}}`, pid)
+	})
+	defer adapter.Close()
+	got, err := adapter.Inspect(context.Background(), "live")
+	if err != nil || got.PID != pid || got.CgroupPath != cgroupPath {
+		t.Fatalf("Inspect(live) = %+v, %v; want PID %d, cgroup %q", got, err, pid, cgroupPath)
+	}
+}
+
+func TestInspectRequiresExplicitStateFacts(t *testing.T) {
+	for _, tc := range []struct{ name, state string }{
+		{"explicit clean exit", `,"State":{"Running":false,"OOMKilled":false,"Pid":0,"ExitCode":0}`},
+		{"absent state", ""},
+		{"null state", `,"State":null`},
+		{"missing running", `,"State":{"OOMKilled":false,"Pid":0,"ExitCode":0}`},
+		{"missing oom", `,"State":{"Running":false,"Pid":0,"ExitCode":0}`},
+		{"missing pid", `,"State":{"Running":false,"OOMKilled":false,"ExitCode":0}`},
+		{"missing exit", `,"State":{"Running":false,"OOMKilled":false,"Pid":0}`},
+		{"null exit", `,"State":{"Running":false,"OOMKilled":false,"Pid":0,"ExitCode":null}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			adapter, _ := newHTTPAdapter(t, func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.WriteString(w, `{"Id":"c-1"`+tc.state+`}`)
+			})
+			defer adapter.Close()
+			got, err := adapter.Inspect(context.Background(), "c-1")
+			if tc.name == "explicit clean exit" {
+				if err != nil || got.ID != "c-1" || got.Running || got.OOMKilled || got.ExitCode != 0 {
+					t.Fatalf("Inspect() = %+v, %v; want an explicit clean exit", got, err)
+				}
+			} else if !errors.Is(err, domain.ErrEvidenceUnavailable) {
+				t.Fatalf("Inspect() = %+v, %v; want evidence unavailable", got, err)
+			}
+		})
+	}
+}
+
+func TestInspectDoesNotUseSecondaryEndpointForDeploymentNetwork(t *testing.T) {
+	for _, tc := range []struct{ name, mode, primary, want string }{
+		{"valid primary by ID", "network-id", `{"NetworkID":"network-id","IPAddress":"10.0.0.8"}`, "10.0.0.8"},
+		{"primary by name without IP", "primary", `{}`, ""},
+		{"primary by ID without IP", "network-id", `{"NetworkID":"network-id"}`, ""},
+		{"null primary", "primary", `null`, ""},
+		{"missing primary", "missing", `{}`, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			adapter, _ := newHTTPAdapter(t, func(w http.ResponseWriter, r *http.Request) {
+				_, _ = fmt.Fprintf(w, `{"Id":"c-1","State":{"Running":false,"OOMKilled":false,"Pid":0,"ExitCode":0},"HostConfig":{"NetworkMode":%q},"NetworkSettings":{"Networks":{"secondary":{"IPAddress":"192.0.2.5"},"primary":%s}}}`, tc.mode, tc.primary)
+			})
+			defer adapter.Close()
+			got, err := adapter.Inspect(context.Background(), "c-1")
+			if err != nil || got.Address != tc.want {
+				t.Fatalf("Inspect() address = %q, %v; want %q", got.Address, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestWaitExitedDeadlineDoesNotSendSignal(t *testing.T) {
+	adapter, requests := newHTTPAdapter(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/containers/c-1/wait" {
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL)
+			http.NotFound(w, r)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	})
+	defer adapter.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
+	defer cancel()
+	if _, err := adapter.WaitExited(ctx, "c-1"); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("WaitExited() error = %v; want deadline exceeded", err)
+	}
+	waitSeen := false
+	for len(requests) > 0 {
+		req := <-requests
+		if strings.Contains(req, "/kill") || strings.Contains(req, "/stop") {
+			t.Errorf("wait sent a signal: %s", req)
+		}
+		waitSeen = waitSeen || strings.Contains(req, "/c-1/wait")
+	}
+	if !waitSeen {
+		t.Fatal("no wait request was sent")
+	}
+}
+
+func TestExecRejectsUnconfirmedExitAndTruncatedFrames(t *testing.T) {
+	var frame bytes.Buffer
+	writeExecFrame(&frame, 1, []byte("partial"))
+	for _, tc := range []struct {
+		name, inspect string
+		stream        []byte
+		wantErr       error
+	}{
+		{name: "explicit zero exit", inspect: `{"Running":false,"ExitCode":0}`, stream: frame.Bytes()},
+		{name: "running after early close", inspect: `{"Running":true,"ExitCode":null}`, wantErr: domain.ErrEvidenceUnavailable},
+		{name: "null exit code", inspect: `{"Running":false,"ExitCode":null}`, wantErr: domain.ErrEvidenceUnavailable},
+		{name: "missing exit code", inspect: `{"Running":false}`, wantErr: domain.ErrEvidenceUnavailable},
+		{name: "missing running flag", inspect: `{"ExitCode":0}`, wantErr: domain.ErrEvidenceUnavailable},
+		{name: "cut header", inspect: `{"Running":false,"ExitCode":0}`, stream: frame.Bytes()[:4], wantErr: io.ErrUnexpectedEOF},
+		{name: "cut payload", inspect: `{"Running":false,"ExitCode":0}`, stream: frame.Bytes()[:frame.Len()-1], wantErr: io.ErrUnexpectedEOF},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			adapter, _ := newHTTPAdapter(t, func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.Method == http.MethodPost && r.URL.Path == "/containers/c-1/exec":
+					_, _ = io.WriteString(w, `{"Id":"exec-1"}`)
+				case r.Method == http.MethodGet && r.URL.Path == "/exec/exec-1/json":
+					_, _ = io.WriteString(w, tc.inspect)
+				case r.Method == http.MethodPost && r.URL.Path == "/exec/exec-1/start":
+					if _, err := io.Copy(io.Discard, r.Body); err != nil {
+						t.Error(err)
+						return
+					}
+					writeHijackedExec(t, w, tc.stream)
+				default:
+					http.NotFound(w, r)
+				}
+			})
+			defer adapter.Close()
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			got, err := adapter.Exec(ctx, "c-1", []string{"true"})
+			if !errors.Is(err, tc.wantErr) || (tc.wantErr == nil && (got.ExitCode != 0 || string(got.Stdout) != "partial")) {
+				t.Fatalf("Exec() = %+v, %v; want error %v", got, err, tc.wantErr)
+			}
+		})
+	}
+}
+
 func TestInspectReportsUnavailableCgroup(t *testing.T) {
 	adapter, _ := newHTTPAdapter(t, func(w http.ResponseWriter, r *http.Request) {
-		_, _ = io.WriteString(w, `{"Id":"gone","State":{"Running":true,"Pid":2147483647}}`)
+		_, _ = io.WriteString(w, `{"Id":"gone","State":{"Running":true,"Pid":2147483647,"OOMKilled":false,"ExitCode":0}}`)
 	})
 	defer adapter.Close()
 	if _, err := adapter.Inspect(context.Background(), "gone"); err == nil || !strings.Contains(err.Error(), "cgroup path unavailable") {
 		t.Fatalf("Inspect(gone) error = %v", err)
+	}
+}
+
+func writeHijackedExec(t *testing.T, w http.ResponseWriter, stream []byte) {
+	t.Helper()
+	conn, rw, err := w.(http.Hijacker).Hijack()
+	if err != nil {
+		t.Error(err)
+		return
+	}
+	defer conn.Close()
+	_, _ = rw.WriteString("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: tcp\r\nContent-Type: application/vnd.docker.multiplexed-stream\r\n\r\n")
+	_, _ = rw.Write(stream)
+	if err := rw.Flush(); err != nil {
+		t.Error(err)
 	}
 }
 
@@ -439,11 +576,11 @@ func newHTTPAdapter(t *testing.T, handler http.HandlerFunc) (*Adapter, <-chan st
 		handler(w, copy)
 	}))
 	t.Cleanup(server.Close)
-	apiClient, err := client.New(client.WithHost("tcp://" + server.Listener.Addr().String()))
+	adapter, err := newEngineAdapter("tcp://" + server.Listener.Addr().String())
 	if err != nil {
-		t.Fatalf("client.New() error = %v", err)
+		t.Fatal(err)
 	}
-	return &Adapter{client: apiClient}, requests
+	return adapter, requests
 }
 
 func TestNewNegotiatesAgainstSuppliedHost(t *testing.T) {
