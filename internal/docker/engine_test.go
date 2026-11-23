@@ -758,6 +758,181 @@ func TestAdapterCloseClosesSDKIdleConnection(t *testing.T) {
 	}
 }
 
+func TestLogsRejectsTailAboveTwoHundred(t *testing.T) {
+	adapter, _ := newHTTPAdapter(t, func(w http.ResponseWriter, r *http.Request) {
+		t.Fatal("ContainerLogs should not be called for an invalid tail")
+	})
+	defer adapter.Close()
+
+	if _, err := adapter.Logs(context.Background(), "container-1", 201); err == nil {
+		t.Fatal("Logs() accepted a tail above 200")
+	}
+}
+
+func TestLogsReturnsCloseableMultiplexedStream(t *testing.T) {
+	adapter, _ := newHTTPAdapter(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/containers/container-1/logs" || r.URL.Query().Get("stdout") != "1" || r.URL.Query().Get("stderr") != "1" || r.URL.Query().Get("tail") != "200" {
+			t.Fatalf("logs request = %s %s", r.Method, r.URL)
+		}
+		writeExecFrame(w, 1, []byte("hello\n"))
+	})
+	defer adapter.Close()
+
+	logs, err := adapter.Logs(context.Background(), "container-1", 200)
+	if err != nil {
+		t.Fatalf("Logs() error = %v", err)
+	}
+	if logs == nil {
+		t.Fatal("Logs() returned a nil stream")
+	}
+	if err := logs.Close(); err != nil {
+		t.Fatalf("Logs().Close() error = %v", err)
+	}
+}
+
+func TestStatsMapsOneShotFactsAndPreservesZero(t *testing.T) {
+	adapter, _ := newHTTPAdapter(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/containers/container-1/stats" || r.URL.Query().Get("stream") != "false" || r.URL.Query().Get("one-shot") != "true" {
+			t.Fatalf("stats request = %s", r.URL)
+		}
+		_, _ = io.WriteString(w, `{"read":"2026-11-23T01:02:03.000000004Z","cpu_stats":{"cpu_usage":{"total_usage":0}},"memory_stats":{"usage":0}}`)
+	})
+	defer adapter.Close()
+
+	got, err := adapter.Stats(context.Background(), "container-1")
+	if err != nil {
+		t.Fatalf("Stats() error = %v", err)
+	}
+	wantRead, _ := time.Parse(time.RFC3339Nano, "2026-11-23T01:02:03.000000004Z")
+	if got.ReadAt != wantRead || got.CPUUsageNS != 0 || got.MemoryBytes != 0 {
+		t.Fatalf("Stats() = %+v, want explicit zero facts at %s", got, wantRead)
+	}
+}
+
+func TestStatsRejectsMissingNumericOrReadFacts(t *testing.T) {
+	for _, body := range []string{
+		`{"cpu_stats":{"cpu_usage":{"total_usage":1}},"memory_stats":{"usage":2}}`,
+		`{"read":"2026-11-23T01:02:03Z","memory_stats":{"usage":2}}`,
+		`{"read":"2026-11-23T01:02:03Z","cpu_stats":{"cpu_usage":{"total_usage":1}}}`,
+	} {
+		t.Run(body, func(t *testing.T) {
+			adapter, _ := newHTTPAdapter(t, func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, body) })
+			defer adapter.Close()
+			if _, err := adapter.Stats(context.Background(), "container-1"); !errors.Is(err, domain.ErrEvidenceUnavailable) {
+				t.Fatalf("Stats() error = %v, want evidence unavailable", err)
+			}
+		})
+	}
+}
+
+func TestEventsMapsContainerEventsAndUsesOverlapSince(t *testing.T) {
+	since := time.Date(2026, 11, 23, 1, 2, 3, 4, time.UTC)
+	adapter, _ := newHTTPAdapter(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/events" || r.URL.Query().Get("since") != fmt.Sprintf("%d.%09d", since.Unix(), since.Nanosecond()) || !strings.Contains(r.URL.Query().Get("filters"), `"type":{"container":true}`) {
+			t.Fatalf("events request = %s", r.URL)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"Type":"container","Action":"start","Actor":{"ID":"c-1","Attributes":{"deploypulse.service":"payments"}},"time":1732323723,"timeNano":1732323723000000004}`+"\n"+`{"Type":"container","Action":"die","Actor":{"ID":"c-1","Attributes":{"x":"y"}},"time":1732323724}`+"\n"+`{"Type":"container","Action":"oom","Actor":{"ID":"c-1","Attributes":{}}}`+"\n"+`{"Type":"container","Action":"rename","Actor":{"ID":"c-1","Attributes":{}}}`+"\n")
+	})
+	defer adapter.Close()
+
+	stream, err := adapter.Events(context.Background(), since)
+	if err != nil {
+		t.Fatalf("Events() error = %v", err)
+	}
+	for _, want := range []struct {
+		action string
+		at     time.Time
+	}{
+		{"start", time.Unix(1732323723, 4)},
+		{"die", time.Unix(1732323724, 0)},
+		{"oom", time.Unix(0, 0)},
+		{"rename", time.Unix(0, 0)},
+	} {
+		got, err := stream.Next(context.Background())
+		if err != nil || got.Action != want.action || !got.At.Equal(want.at) {
+			t.Fatalf("Next() = %+v, %v; want %s at %s", got, err, want.action, want.at)
+		}
+	}
+	if err := stream.Close(); err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, context.Canceled) {
+		t.Fatalf("Events().Close() error = %v", err)
+	}
+}
+
+func TestEventsPropagatesEOFAndCloseAfterTerminalError(t *testing.T) {
+	adapter, _ := newHTTPAdapter(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"Type":"container","Action":"start","Actor":{"ID":"c-1"}}`+"\n")
+	})
+	defer adapter.Close()
+
+	stream, err := adapter.Events(context.Background(), time.Time{})
+	if err != nil {
+		t.Fatalf("Events() error = %v", err)
+	}
+	if _, err := stream.Next(context.Background()); err != nil {
+		t.Fatalf("first Next() error = %v", err)
+	}
+	if _, err := stream.Next(context.Background()); !errors.Is(err, io.EOF) {
+		t.Fatalf("second Next() error = %v, want EOF", err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- stream.Close() }()
+	select {
+	case err := <-done:
+		if err != nil && !errors.Is(err, io.EOF) {
+			t.Fatalf("Close() after EOF error = %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("Close() hung after terminal EOF")
+	}
+}
+
+func TestEventsPropagatesCancellationAndTransportError(t *testing.T) {
+	adapter, _ := newHTTPAdapter(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	})
+	defer adapter.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	stream, err := adapter.Events(ctx, time.Time{})
+	if err != nil {
+		t.Fatalf("Events() error = %v", err)
+	}
+	cancel()
+	if _, err := stream.Next(context.Background()); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Next() error = %v, want context.Canceled", err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- stream.Close() }()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("Close() hung after cancellation")
+	}
+}
+
+func TestEventsPropagatesTransportError(t *testing.T) {
+	adapter, _ := newHTTPAdapter(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, "not-json\n")
+	})
+	defer adapter.Close()
+
+	stream, err := adapter.Events(context.Background(), time.Time{})
+	if err != nil {
+		t.Fatalf("Events() error = %v", err)
+	}
+	if _, err := stream.Next(context.Background()); err == nil || strings.Contains(err.Error(), "EOF") {
+		t.Fatalf("Next() error = %v, want transport/decode error", err)
+	}
+	if err := stream.Close(); err == nil {
+		t.Fatal("Close() hid terminal transport error")
+	}
+}
+
 func TestNewIgnoresDockerAPIVersionEnvironment(t *testing.T) {
 	t.Setenv("DOCKER_API_VERSION", "9.99")
 

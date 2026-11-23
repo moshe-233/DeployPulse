@@ -14,11 +14,14 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	cerrdefs "github.com/containerd/errdefs"
 	"github.com/docker/go-connections/sockets"
 	"github.com/moby/moby/api/pkg/stdcopy"
 	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/events"
 	"github.com/moby/moby/api/types/jsonstream"
 	"github.com/moby/moby/api/types/network"
 	"github.com/moby/moby/client"
@@ -400,6 +403,156 @@ func (a *Adapter) Exec(ctx context.Context, id string, command []string) (ExecRe
 		return ExecResult{}, fmt.Errorf("docker: inspect exec %q: %w: exit not confirmed", created.ID, domain.ErrEvidenceUnavailable)
 	}
 	return ExecResult{ExitCode: inspected.ExitCode, Stdout: out.Bytes(), Stderr: errOut.Bytes()}, nil
+}
+
+func (a *Adapter) Logs(ctx context.Context, id string, tail int) (io.ReadCloser, error) {
+	if err := a.validate(ctx); err != nil {
+		return nil, err
+	}
+	if tail < 0 || tail > 200 {
+		return nil, fmt.Errorf("docker: logs tail must be between 0 and 200, got %d", tail)
+	}
+	result, err := a.client.ContainerLogs(ctx, id, client.ContainerLogsOptions{
+		ShowStdout: true,
+		ShowStderr: true,
+		Tail:       strconv.Itoa(tail),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("docker: logs container %q: %w", id, err)
+	}
+	return result, nil
+}
+
+func (a *Adapter) Stats(ctx context.Context, id string) (Stats, error) {
+	if err := a.validate(ctx); err != nil {
+		return Stats{}, err
+	}
+	result, err := a.client.ContainerStats(ctx, id, client.ContainerStatsOptions{Stream: false})
+	if err != nil {
+		return Stats{}, fmt.Errorf("docker: stats container %q: %w", id, err)
+	}
+	if result.Body == nil {
+		return Stats{}, fmt.Errorf("docker: stats container %q: %w: nil response body", id, domain.ErrEvidenceUnavailable)
+	}
+	defer result.Body.Close()
+
+	var response struct {
+		Read     *time.Time `json:"read"`
+		CPUStats *struct {
+			CPUUsage *struct {
+				TotalUsage *uint64 `json:"total_usage"`
+			} `json:"cpu_usage"`
+		} `json:"cpu_stats"`
+		MemoryStats *struct {
+			Usage *uint64 `json:"usage"`
+		} `json:"memory_stats"`
+	}
+	if err := json.NewDecoder(result.Body).Decode(&response); err != nil {
+		return Stats{}, fmt.Errorf("docker: stats container %q: %w: decode response: %w", id, domain.ErrEvidenceUnavailable, err)
+	}
+	missing := make([]string, 0, 3)
+	if response.Read == nil {
+		missing = append(missing, "read")
+	}
+	if response.CPUStats == nil || response.CPUStats.CPUUsage == nil || response.CPUStats.CPUUsage.TotalUsage == nil {
+		missing = append(missing, "cpu_stats.cpu_usage.total_usage")
+	}
+	if response.MemoryStats == nil || response.MemoryStats.Usage == nil {
+		missing = append(missing, "memory_stats.usage")
+	}
+	if len(missing) > 0 {
+		return Stats{}, fmt.Errorf("docker: stats container %q: %w: absent or null facts: %s", id, domain.ErrEvidenceUnavailable, strings.Join(missing, ", "))
+	}
+	return Stats{ReadAt: *response.Read, CPUUsageNS: *response.CPUStats.CPUUsage.TotalUsage, MemoryBytes: *response.MemoryStats.Usage}, nil
+}
+
+func (a *Adapter) Events(ctx context.Context, since time.Time) (EventStream, error) {
+	if err := a.validate(ctx); err != nil {
+		return nil, err
+	}
+	options := client.EventsListOptions{Filters: make(client.Filters).Add("type", string(events.ContainerEventType))}
+	if !since.IsZero() {
+		options.Since = since.UTC().Format(time.RFC3339Nano)
+	}
+	streamCtx, cancel := context.WithCancel(ctx)
+	result := a.client.Events(streamCtx, options)
+	return &eventStream{
+		cancel:   cancel,
+		messages: result.Messages,
+		errs:     result.Err,
+	}, nil
+}
+
+type eventStream struct {
+	mu       sync.Mutex
+	cancel   context.CancelFunc
+	messages <-chan events.Message
+	errs     <-chan error
+	terminal error
+}
+
+func (s *eventStream) Next(ctx context.Context) (Event, error) {
+	if ctx == nil {
+		return Event{}, errors.New("docker: event stream context must not be nil")
+	}
+	select {
+	case message, ok := <-s.messages:
+		if !ok {
+			return s.finish(io.EOF)
+		}
+		return mapEvent(message), nil
+	case err, ok := <-s.errs:
+		if !ok {
+			return s.finish(io.EOF)
+		}
+		if err == nil {
+			err = io.EOF
+		}
+		return s.finish(err)
+	case <-ctx.Done():
+		return Event{}, ctx.Err()
+	}
+}
+
+func (s *eventStream) finish(err error) (Event, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.terminal == nil {
+		s.terminal = err
+	}
+	return Event{}, s.terminal
+}
+
+func (s *eventStream) Close() error {
+	s.mu.Lock()
+	terminal := s.terminal
+	s.mu.Unlock()
+	if terminal != nil {
+		return terminal
+	}
+	if s.cancel != nil {
+		s.cancel()
+	}
+	for err := range s.errs {
+		if err != nil {
+			terminal = err
+		}
+	}
+	if terminal == nil {
+		terminal = io.EOF
+	}
+	s.mu.Lock()
+	s.terminal = terminal
+	s.mu.Unlock()
+	return terminal
+}
+
+func mapEvent(message events.Message) Event {
+	at := time.Unix(0, message.TimeNano)
+	if message.TimeNano == 0 {
+		at = time.Unix(message.Time, 0)
+	}
+	return Event{ContainerID: message.Actor.ID, Action: string(message.Action), At: at, Labels: maps.Clone(message.Actor.Attributes)}
 }
 
 type execInspectCaptureKey struct{}
