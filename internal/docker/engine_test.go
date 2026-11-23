@@ -1015,6 +1015,27 @@ func TestNewRejectsNilContextAndEmptyHost(t *testing.T) {
 	}
 }
 
+func TestDockerIntegrationRequiresExplicitOptIn(t *testing.T) {
+	t.Setenv("DEPLOYPULSE_DOCKER_INTEGRATION", "")
+	if dockerIntegrationOptedIn() {
+		t.Fatal("empty integration opt-in must be rejected")
+	}
+
+	t.Setenv("DEPLOYPULSE_DOCKER_INTEGRATION", "0")
+	if dockerIntegrationOptedIn() {
+		t.Fatal("non-1 integration opt-in must be rejected")
+	}
+
+	t.Setenv("DEPLOYPULSE_DOCKER_INTEGRATION", "1")
+	if !dockerIntegrationOptedIn() {
+		t.Fatal("integration opt-in value 1 must be accepted")
+	}
+}
+
+func dockerIntegrationOptedIn() bool {
+	return os.Getenv("DEPLOYPULSE_DOCKER_INTEGRATION") == "1"
+}
+
 type trackedConn struct {
 	net.Conn
 	onClose func()
