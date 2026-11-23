@@ -1,14 +1,23 @@
 package docker
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
+	"os"
+	"slices"
+	"strconv"
+	"strings"
 
 	cerrdefs "github.com/containerd/errdefs"
+	"github.com/moby/moby/api/pkg/stdcopy"
+	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/jsonstream"
+	"github.com/moby/moby/api/types/network"
 	"github.com/moby/moby/client"
 	"github.com/moshe-233/DeployPulse/internal/domain"
 	"github.com/opencontainers/go-digest"
@@ -161,6 +170,245 @@ func (a *Adapter) InspectImage(ctx context.Context, tag string) (domain.Artifact
 		return domain.Artifact{}, fmt.Errorf("docker: inspect image %q: %w", tag, err)
 	}
 	return domain.Artifact{ImageTag: tag, ImageSHA256: digestValue}, nil
+}
+
+const (
+	labelService   = "deploypulse.service"
+	labelDeployID  = "deploypulse.deploy_id"
+	labelSlot      = "deploypulse.slot"
+	labelVersion   = "deploypulse.version"
+	labelImageHash = "deploypulse.image_sha256"
+)
+
+func (a *Adapter) Create(ctx context.Context, spec ContainerSpec) (Container, error) {
+	if err := a.validate(ctx); err != nil {
+		return Container{}, err
+	}
+	image, err := validSHA256(spec.ImageSHA256)
+	if err != nil {
+		return Container{}, fmt.Errorf("docker: create container: %w", err)
+	}
+	if spec.NetworkID == "" {
+		return Container{}, errors.New("docker: network ID is required")
+	}
+	labels := map[string]string{
+		labelService: spec.Identity.Service, labelDeployID: spec.Identity.DeployID,
+		labelSlot: string(spec.Identity.Slot), labelVersion: spec.Identity.Version,
+		labelImageHash: spec.ImageSHA256,
+	}
+	env := make([]string, 0, len(spec.Environment))
+	for _, key := range slices.Sorted(maps.Keys(spec.Environment)) {
+		env = append(env, key+"="+spec.Environment[key])
+	}
+	var ports network.PortSet
+	if spec.Port != 0 {
+		port, err := network.ParsePort(strconv.Itoa(spec.Port) + "/tcp")
+		if err != nil {
+			return Container{}, fmt.Errorf("docker: create container: %w", err)
+		}
+		ports = network.PortSet{port: {}}
+	}
+	result, err := a.client.ContainerCreate(ctx, client.ContainerCreateOptions{
+		Config:           &container.Config{Image: image, Env: env, Labels: labels, ExposedPorts: ports},
+		HostConfig:       &container.HostConfig{NetworkMode: container.NetworkMode(spec.NetworkID), Resources: container.Resources{Memory: spec.MemoryBytes, MemorySwap: spec.MemorySwapBytes}},
+		NetworkingConfig: &network.NetworkingConfig{EndpointsConfig: map[string]*network.EndpointSettings{spec.NetworkID: {}}},
+	})
+	if err != nil {
+		return Container{}, fmt.Errorf("docker: create container: %w", err)
+	}
+	return Container{ID: result.ID, Identity: spec.Identity, ImageSHA256: spec.ImageSHA256}, nil
+}
+
+func (a *Adapter) Start(ctx context.Context, id string) error {
+	if err := a.validate(ctx); err != nil {
+		return err
+	}
+	if _, err := a.client.ContainerStart(ctx, id, client.ContainerStartOptions{}); err != nil {
+		return fmt.Errorf("docker: start container %q: %w", id, err)
+	}
+	return nil
+}
+
+func (a *Adapter) Inspect(ctx context.Context, id string) (Container, error) {
+	if err := a.validate(ctx); err != nil {
+		return Container{}, err
+	}
+	result, err := a.client.ContainerInspect(ctx, id, client.ContainerInspectOptions{})
+	if err != nil {
+		return Container{}, fmt.Errorf("docker: inspect container %q: %w", id, err)
+	}
+	return mapInspect(result.Container)
+}
+
+func (a *Adapter) ListManaged(ctx context.Context, service string) ([]Container, error) {
+	if err := a.validate(ctx); err != nil {
+		return nil, err
+	}
+	result, err := a.client.ContainerList(ctx, client.ContainerListOptions{All: true, Filters: make(client.Filters).Add("label", labelService+"="+service)})
+	if err != nil {
+		return nil, fmt.Errorf("docker: list managed containers: %w", err)
+	}
+	containers := make([]Container, 0, len(result.Items))
+	for _, item := range result.Items {
+		mapped, err := a.Inspect(ctx, item.ID)
+		if err != nil {
+			return nil, err
+		}
+		if mapped.Identity.Service != service {
+			return nil, fmt.Errorf("docker: container %q service ownership mismatch", item.ID)
+		}
+		containers = append(containers, mapped)
+	}
+	return containers, nil
+}
+
+func (a *Adapter) SignalTERM(ctx context.Context, id string) error {
+	if err := a.validate(ctx); err != nil {
+		return err
+	}
+	if _, err := a.client.ContainerKill(ctx, id, client.ContainerKillOptions{Signal: "SIGTERM"}); err != nil {
+		return fmt.Errorf("docker: signal TERM to container %q: %w", id, err)
+	}
+	return nil
+}
+
+func (a *Adapter) WaitExited(ctx context.Context, id string) (int, error) {
+	if err := a.validate(ctx); err != nil {
+		return 0, err
+	}
+	wait := a.client.ContainerWait(ctx, id, client.ContainerWaitOptions{Condition: container.WaitConditionNotRunning})
+	select {
+	case result := <-wait.Result:
+		if result.Error != nil {
+			return 0, fmt.Errorf("docker: wait container %q: %s", id, result.Error.Message)
+		}
+		return int(result.StatusCode), nil
+	case err := <-wait.Error:
+		if err == nil {
+			return 0, errors.New("docker: wait returned nil error")
+		}
+		return 0, fmt.Errorf("docker: wait container %q: %w", id, err)
+	}
+}
+
+func (a *Adapter) Remove(ctx context.Context, id, deployID string) error {
+	if err := a.validate(ctx); err != nil {
+		return err
+	}
+	inspected, err := a.client.ContainerInspect(ctx, id, client.ContainerInspectOptions{})
+	if err != nil {
+		return fmt.Errorf("docker: inspect container %q for removal: %w", id, err)
+	}
+	if inspected.Container.State == nil {
+		return fmt.Errorf("docker: container %q state unavailable for removal", id)
+	}
+	if inspected.Container.State.Running {
+		return fmt.Errorf("docker: refuse removal of running container %q", id)
+	}
+	if !ownsContainer(inspected.Container, deployID) {
+		return fmt.Errorf("docker: container %q ownership mismatch", id)
+	}
+	if _, err := a.client.ContainerRemove(ctx, inspected.Container.ID, client.ContainerRemoveOptions{}); err != nil {
+		return fmt.Errorf("docker: remove container %q: %w", id, err)
+	}
+	return nil
+}
+
+func (a *Adapter) Exec(ctx context.Context, id string, command []string) (ExecResult, error) {
+	if err := a.validate(ctx); err != nil {
+		return ExecResult{}, err
+	}
+	created, err := a.client.ExecCreate(ctx, id, client.ExecCreateOptions{Cmd: command, TTY: false, AttachStdout: true, AttachStderr: true})
+	if err != nil {
+		return ExecResult{}, fmt.Errorf("docker: create exec: %w", err)
+	}
+	attached, err := a.client.ExecAttach(ctx, created.ID, client.ExecAttachOptions{TTY: false})
+	if err != nil {
+		return ExecResult{}, fmt.Errorf("docker: attach exec: %w", err)
+	}
+	defer attached.Close()
+	stop := context.AfterFunc(ctx, attached.Close)
+	defer stop()
+	var out, errOut bytes.Buffer
+	_, err = stdcopy.StdCopy(&out, &errOut, attached.Reader)
+	if ctx.Err() != nil {
+		return ExecResult{}, fmt.Errorf("docker: read exec output: %w", ctx.Err())
+	}
+	if err != nil {
+		return ExecResult{}, fmt.Errorf("docker: read exec output: %w", err)
+	}
+	inspected, err := a.client.ExecInspect(ctx, created.ID, client.ExecInspectOptions{})
+	if err != nil {
+		return ExecResult{}, fmt.Errorf("docker: inspect exec: %w", err)
+	}
+	return ExecResult{ExitCode: inspected.ExitCode, Stdout: out.Bytes(), Stderr: errOut.Bytes()}, nil
+}
+
+func mapInspect(value container.InspectResponse) (Container, error) {
+	result := Container{ID: value.ID, ImageSHA256: value.Image}
+	if value.Config != nil {
+		result.Identity = identityFromLabels(value.Config.Labels)
+	}
+	if value.State != nil {
+		result.Running, result.OOMKilled, result.PID, result.ExitCode = value.State.Running, value.State.OOMKilled, value.State.Pid, value.State.ExitCode
+		if result.PID > 0 {
+			path, err := readCgroupPath(result.PID)
+			if err != nil {
+				return Container{}, fmt.Errorf("docker: container %q cgroup path unavailable: %w", value.ID, err)
+			}
+			result.CgroupPath = path
+		}
+	}
+	if value.NetworkSettings != nil {
+		mode := ""
+		if value.HostConfig != nil {
+			mode = string(value.HostConfig.NetworkMode)
+		}
+		for _, name := range slices.Sorted(maps.Keys(value.NetworkSettings.Networks)) {
+			endpoint := value.NetworkSettings.Networks[name]
+			if endpoint == nil || !endpoint.IPAddress.IsValid() {
+				continue
+			}
+			if mode == name || (mode != "" && mode == endpoint.NetworkID) {
+				result.Address = endpoint.IPAddress.String()
+				break
+			}
+			if result.Address == "" {
+				result.Address = endpoint.IPAddress.String()
+			}
+		}
+	}
+	return result, nil
+}
+
+func readCgroupPath(pid int) (string, error) {
+	path := "/proc/" + strconv.Itoa(pid) + "/cgroup"
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	for line := range strings.SplitSeq(string(data), "\n") {
+		if group, ok := strings.CutPrefix(line, "0::"); ok && strings.HasPrefix(group, "/") {
+			return group, nil
+		}
+	}
+	return "", fmt.Errorf("%s has no cgroup v2 path", path)
+}
+
+func identityFromLabels(labels map[string]string) domain.Identity {
+	return domain.Identity{Service: labels[labelService], DeployID: labels[labelDeployID], Version: labels[labelVersion], Slot: domain.Slot(labels[labelSlot])}
+}
+
+func ownsContainer(value container.InspectResponse, deployID string) bool {
+	if value.Config == nil || value.ID == "" {
+		return false
+	}
+	labels := value.Config.Labels
+	identity := identityFromLabels(labels)
+	_, err := validSHA256(value.Image)
+	return deployID != "" && identity.DeployID == deployID && identity.Service != "" &&
+		identity.Version != "" && (identity.Slot == domain.Blue || identity.Slot == domain.Green) &&
+		err == nil && labels[labelImageHash] == value.Image
 }
 
 func (a *Adapter) validate(ctx context.Context) error {

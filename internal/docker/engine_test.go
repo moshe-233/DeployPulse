@@ -3,11 +3,16 @@ package docker
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
+	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -18,6 +23,249 @@ import (
 )
 
 const testImageDigest = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+var testIdentity = domain.Identity{Service: "payments", DeployID: "deploy-123", Version: "v7", Slot: domain.Blue}
+
+func TestContainerCreateUsesImmutableImageAndOwnershipConfiguration(t *testing.T) {
+	adapter, _ := newHTTPAdapter(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/containers/create" {
+			http.NotFound(w, r)
+			return
+		}
+		var request struct {
+			Image        string            `json:"Image"`
+			Env          []string          `json:"Env"`
+			Labels       map[string]string `json:"Labels"`
+			ExposedPorts map[string]any
+			HostConfig   struct {
+				Memory       int64          `json:"Memory"`
+				MemorySwap   int64          `json:"MemorySwap"`
+				Binds        []string       `json:"Binds"`
+				PortBindings map[string]any `json:"PortBindings"`
+			} `json:"HostConfig"`
+			NetworkingConfig struct {
+				EndpointsConfig map[string]any `json:"EndpointsConfig"`
+			} `json:"NetworkingConfig"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Errorf("decode create request: %v", err)
+			return
+		}
+		if request.Image != testImageDigest {
+			t.Errorf("image = %q, want immutable digest", request.Image)
+		}
+		wantLabels := map[string]string{
+			"deploypulse.service":      testIdentity.Service,
+			"deploypulse.deploy_id":    testIdentity.DeployID,
+			"deploypulse.slot":         string(testIdentity.Slot),
+			"deploypulse.version":      testIdentity.Version,
+			"deploypulse.image_sha256": testImageDigest,
+		}
+		if !maps.Equal(request.Labels, wantLabels) {
+			t.Errorf("labels = %#v, want %#v", request.Labels, wantLabels)
+		}
+		if request.HostConfig.Memory != 64<<20 || request.HostConfig.MemorySwap != 128<<20 {
+			t.Errorf("limits = (%d, %d)", request.HostConfig.Memory, request.HostConfig.MemorySwap)
+		}
+		if !slices.Equal(request.Env, []string{"PORT=8080"}) || len(request.ExposedPorts) != 1 {
+			t.Errorf("env = %v, exposed ports = %v", request.Env, request.ExposedPorts)
+		}
+		if _, ok := request.ExposedPorts["8080/tcp"]; !ok {
+			t.Errorf("missing exposed 8080/tcp: %v", request.ExposedPorts)
+		}
+		if len(request.HostConfig.Binds) != 0 || len(request.HostConfig.PortBindings) != 0 {
+			t.Errorf("host exposure = binds %v ports %v", request.HostConfig.Binds, request.HostConfig.PortBindings)
+		}
+		if _, ok := request.NetworkingConfig.EndpointsConfig["network-1"]; !ok {
+			t.Errorf("network attachment = %#v", request.NetworkingConfig.EndpointsConfig)
+		}
+		_, _ = io.WriteString(w, `{"Id":"container-1"}`)
+	})
+	defer adapter.Close()
+
+	got, err := adapter.Create(context.Background(), ContainerSpec{Identity: testIdentity, ImageSHA256: testImageDigest, NetworkID: "network-1", MemoryBytes: 64 << 20, MemorySwapBytes: 128 << 20, Port: 8080, Environment: map[string]string{"PORT": "8080"}})
+	if err != nil {
+		t.Fatalf("Create() error = %v", err)
+	}
+	if got.ID != "container-1" || got.Identity != testIdentity || got.ImageSHA256 != testImageDigest {
+		t.Fatalf("Create() = %#v", got)
+	}
+}
+
+func TestContainerLifecycleMapsInspectListSignalWaitAndStart(t *testing.T) {
+	pid := os.Getpid()
+	cgroup, err := os.ReadFile("/proc/self/cgroup")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, cgroupPath, found := strings.Cut(strings.TrimSpace(string(cgroup)), "0::")
+	if !found {
+		t.Skip("host does not expose a cgroup v2 path")
+	}
+
+	adapter, _ := newHTTPAdapter(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/containers/c-1/start":
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodGet && r.URL.Path == "/containers/c-1/json":
+			_, _ = io.WriteString(w, `{"Id":"c-1","Image":"`+testImageDigest+`","State":{"Running":true,"OOMKilled":true,"Pid":`+fmt.Sprint(pid)+`,"ExitCode":9},"Config":{"Labels":{"deploypulse.service":"payments","deploypulse.deploy_id":"deploy-123","deploypulse.slot":"blue","deploypulse.version":"v7","deploypulse.image_sha256":"`+testImageDigest+`"}},"NetworkSettings":{"Networks":{"network-1":{"IPAddress":"10.0.0.8"}}}}`)
+		case r.Method == http.MethodGet && r.URL.Path == "/containers/json":
+			var filters map[string]map[string]bool
+			if err := json.Unmarshal([]byte(r.URL.Query().Get("filters")), &filters); err != nil ||
+				len(filters) != 1 || !maps.Equal(filters["label"], map[string]bool{"deploypulse.service=payments": true}) ||
+				r.URL.Query().Get("all") != "1" {
+				t.Errorf("list query = %v", r.URL.Query())
+			}
+			_, _ = io.WriteString(w, `[{"Id":"c-1","Image":"`+testImageDigest+`","Labels":{"deploypulse.service":"payments","deploypulse.deploy_id":"deploy-123","deploypulse.slot":"blue","deploypulse.version":"v7","deploypulse.image_sha256":"`+testImageDigest+`"}}]`)
+		case r.Method == http.MethodPost && r.URL.Path == "/containers/c-1/kill":
+			if r.URL.Query().Get("signal") != "SIGTERM" {
+				t.Errorf("signal = %q", r.URL.Query().Get("signal"))
+			}
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodPost && r.URL.Path == "/containers/c-1/wait":
+			_, _ = io.WriteString(w, `{"StatusCode":17}`)
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	defer adapter.Close()
+	if err := adapter.Start(context.Background(), "c-1"); err != nil {
+		t.Fatalf("Start() error = %v", err)
+	}
+	got, err := adapter.Inspect(context.Background(), "c-1")
+	if err != nil {
+		t.Fatalf("Inspect() error = %v", err)
+	}
+	if got.ID != "c-1" || got.Identity != testIdentity || got.ImageSHA256 != testImageDigest || got.Address != "10.0.0.8" || got.PID != pid || got.CgroupPath != cgroupPath || !got.Running || !got.OOMKilled || got.ExitCode != 9 {
+		t.Fatalf("Inspect() = %#v", got)
+	}
+	managed, err := adapter.ListManaged(context.Background(), "payments")
+	if err != nil || len(managed) != 1 || managed[0] != got {
+		t.Fatalf("ListManaged() = %#v, error = %v", managed, err)
+	}
+	if err := adapter.SignalTERM(context.Background(), "c-1"); err != nil {
+		t.Fatalf("SignalTERM() error = %v", err)
+	}
+	if code, err := adapter.WaitExited(context.Background(), "c-1"); err != nil || code != 17 {
+		t.Fatalf("WaitExited() = %d, %v", code, err)
+	}
+}
+
+func TestContainerExecUsesStdCopyAndInspectsExitCode(t *testing.T) {
+	adapter, _ := newHTTPAdapter(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/containers/c-1/exec":
+			var request struct {
+				Tty, AttachStdout, AttachStderr, AttachStdin bool
+				Cmd                                          []string
+			}
+			if err := json.NewDecoder(r.Body).Decode(&request); err != nil || request.Tty || request.AttachStdin || !request.AttachStdout || !request.AttachStderr || !slices.Equal(request.Cmd, []string{"echo", "ok"}) {
+				t.Errorf("exec create request = %+v, error = %v", request, err)
+			}
+			_, _ = io.WriteString(w, `{"Id":"exec-1"}`)
+		case r.Method == http.MethodGet && r.URL.Path == "/exec/exec-1/json":
+			_, _ = io.WriteString(w, `{"ExitCode":23,"Running":false}`)
+		case r.Method == http.MethodPost && r.URL.Path == "/exec/exec-1/start":
+			var request struct{ Detach, Tty bool }
+			if err := json.NewDecoder(r.Body).Decode(&request); err != nil || request.Detach || request.Tty {
+				t.Errorf("exec attach request = %+v, error = %v", request, err)
+			}
+			h, ok := w.(http.Hijacker)
+			if !ok {
+				t.Error("test server does not support hijacking")
+				return
+			}
+			conn, rw, err := h.Hijack()
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			defer conn.Close()
+			_, _ = rw.WriteString("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: tcp\r\nContent-Type: application/vnd.docker.multiplexed-stream\r\n\r\n")
+			var stream bytes.Buffer
+			writeExecFrame(&stream, 1, []byte("out"))
+			writeExecFrame(&stream, 2, []byte("err"))
+			_, _ = rw.Write(stream.Bytes())
+			_ = rw.Flush()
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	defer adapter.Close()
+	got, err := adapter.Exec(context.Background(), "c-1", []string{"echo", "ok"})
+	if err != nil {
+		t.Fatalf("Exec() error = %v", err)
+	}
+	if got.ExitCode != 23 || string(got.Stdout) != "out" || string(got.Stderr) != "err" {
+		t.Fatalf("Exec() = %#v", got)
+	}
+}
+
+func TestContainerRemoveChecksOwnershipBeforeDeletingWithoutForce(t *testing.T) {
+	for _, tc := range []struct {
+		name, deploy, version, imageHash, reject string
+		running                                  bool
+	}{
+		{name: "running", deploy: "deploy-123", version: "v7", imageHash: testImageDigest, running: true, reject: "running"},
+		{name: "wrong deployment", deploy: "other", version: "v7", imageHash: testImageDigest, reject: "ownership"},
+		{name: "incomplete identity", deploy: "deploy-123", imageHash: testImageDigest, reject: "ownership"},
+		{name: "wrong image label", deploy: "deploy-123", version: "v7", imageHash: "wrong", reject: "ownership"},
+		{name: "owned and exited", deploy: "deploy-123", version: "v7", imageHash: testImageDigest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			adapter, requests := newHTTPAdapter(t, func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.Method == http.MethodGet && r.URL.Path == "/containers/by-name/json":
+					_, _ = fmt.Fprintf(w, `{"Id":"inspected-id","Image":%q,"State":{"Running":%t},"Config":{"Labels":{"deploypulse.service":"payments","deploypulse.deploy_id":%q,"deploypulse.slot":"blue","deploypulse.version":%q,"deploypulse.image_sha256":%q}}}`, testImageDigest, tc.running, tc.deploy, tc.version, tc.imageHash)
+				case r.Method == http.MethodDelete && r.URL.Path == "/containers/inspected-id" && tc.reject == "":
+					if r.URL.Query().Has("force") {
+						t.Errorf("force was sent: %s", r.URL.RawQuery)
+					}
+					w.WriteHeader(http.StatusNoContent)
+				default:
+					t.Errorf("unexpected request: %s %s", r.Method, r.URL)
+					http.NotFound(w, r)
+				}
+			})
+			defer adapter.Close()
+			err := adapter.Remove(context.Background(), "by-name", "deploy-123")
+			if tc.reject != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.reject) {
+					t.Fatalf("Remove() error = %v, want %q", err, tc.reject)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Remove() error = %v", err)
+			}
+			deleteSeen := false
+			for len(requests) > 0 {
+				deleteSeen = strings.HasPrefix(<-requests, "DELETE ") || deleteSeen
+			}
+			if !deleteSeen {
+				t.Fatal("Remove did not send DELETE")
+			}
+		})
+	}
+}
+
+func TestInspectReportsUnavailableCgroup(t *testing.T) {
+	adapter, _ := newHTTPAdapter(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `{"Id":"gone","State":{"Running":true,"Pid":2147483647}}`)
+	})
+	defer adapter.Close()
+	if _, err := adapter.Inspect(context.Background(), "gone"); err == nil || !strings.Contains(err.Error(), "cgroup path unavailable") {
+		t.Fatalf("Inspect(gone) error = %v", err)
+	}
+}
+
+func writeExecFrame(w io.Writer, stream byte, payload []byte) {
+	header := make([]byte, 8)
+	header[0] = stream
+	binary.BigEndian.PutUint32(header[4:], uint32(len(payload)))
+	_, _ = w.Write(header)
+	_, _ = w.Write(payload)
+}
 
 func TestEnsureNetworkInspectsExistingNetwork(t *testing.T) {
 	adapter, requests := newHTTPAdapter(t, func(w http.ResponseWriter, r *http.Request) {
@@ -181,12 +429,17 @@ func newHTTPAdapter(t *testing.T, handler http.HandlerFunc) (*Adapter, <-chan st
 			query = "?" + query
 		}
 		requests <- r.Method + " " + r.URL.Path + query
+		if handledPath == "/_ping" {
+			w.Header().Set("API-Version", "1.57")
+			w.WriteHeader(http.StatusOK)
+			return
+		}
 		copy := r.Clone(r.Context())
 		copy.URL.Path = handledPath
 		handler(w, copy)
 	}))
 	t.Cleanup(server.Close)
-	apiClient, err := client.New(client.WithHost(server.URL))
+	apiClient, err := client.New(client.WithHost("tcp://" + server.Listener.Addr().String()))
 	if err != nil {
 		t.Fatalf("client.New() error = %v", err)
 	}
