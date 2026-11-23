@@ -1,16 +1,197 @@
 package docker
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/moby/moby/client"
+	"github.com/moshe-233/DeployPulse/internal/domain"
 )
+
+const testImageDigest = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+func TestEnsureNetworkInspectsExistingNetwork(t *testing.T) {
+	adapter, requests := newHTTPAdapter(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/networks/deploypulse" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = io.WriteString(w, `{"Id":"network-id","Name":"deploypulse","Driver":"bridge"}`)
+	})
+	defer adapter.Close()
+
+	got, err := adapter.EnsureNetwork(context.Background(), "deploypulse")
+	if err != nil {
+		t.Fatalf("EnsureNetwork() error = %v", err)
+	}
+	if got != (Network{ID: "network-id", Name: "deploypulse"}) {
+		t.Fatalf("EnsureNetwork() = %#v", got)
+	}
+	for {
+		if got := <-requests; got == "GET /v1.57/networks/deploypulse" || got == "GET /networks/deploypulse" {
+			break
+		}
+	}
+}
+
+func TestEnsureNetworkCreatesMissingLocalBridgeAndRemoveNetwork(t *testing.T) {
+	adapter, requests := newHTTPAdapter(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/networks/deploypulse":
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = io.WriteString(w, `{"message":"network not found"}`)
+		case r.Method == http.MethodPost && r.URL.Path == "/networks/create":
+			var request struct {
+				Name   string `json:"Name"`
+				Driver string `json:"Driver"`
+				Scope  string `json:"Scope"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+				t.Errorf("decode network create request: %v", err)
+			} else if request.Name != "deploypulse" || request.Driver != "bridge" || request.Scope != "local" {
+				t.Errorf("network create request = %#v", request)
+			}
+			_, _ = io.WriteString(w, `{"Id":"created-id"}`)
+		case r.Method == http.MethodDelete && r.URL.Path == "/networks/created-id":
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	defer adapter.Close()
+
+	got, err := adapter.EnsureNetwork(context.Background(), "deploypulse")
+	if err != nil {
+		t.Fatalf("EnsureNetwork() error = %v", err)
+	}
+	if got != (Network{ID: "created-id", Name: "deploypulse"}) {
+		t.Fatalf("EnsureNetwork() = %#v", got)
+	}
+	if err := adapter.RemoveNetwork(context.Background(), got.ID); err != nil {
+		t.Fatalf("RemoveNetwork() error = %v", err)
+	}
+	_ = requests
+}
+
+func TestBuildDrainsNormalJSONAndReturnsVerifiedDigestWithoutClosingContext(t *testing.T) {
+	adapter, _ := newHTTPAdapter(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/build":
+			if got := r.URL.Query().Get("dockerfile"); got != "Dockerfile.release" {
+				t.Errorf("Dockerfile query = %q", got)
+			}
+			if got := r.URL.Query().Get("t"); got != "registry/app:release" {
+				t.Errorf("tag query = %q", got)
+			}
+			_, _ = io.WriteString(w, `{"stream":"Step 1/1\n"}`+"\n")
+		case r.Method == http.MethodGet && r.URL.Path == "/images/registry/app:release/json":
+			_, _ = io.WriteString(w, `{"Id":"`+testImageDigest+`"}`)
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	defer adapter.Close()
+	input := &closeTrackingReader{Reader: strings.NewReader("build context")}
+
+	got, err := adapter.Build(context.Background(), BuildSpec{
+		Context:    input,
+		Dockerfile: "Dockerfile.release",
+		Tag:        "registry/app:release",
+		Labels:     map[string]string{"deploypulse.service": "app"},
+	})
+	if err != nil {
+		t.Fatalf("Build() error = %v", err)
+	}
+	if got != (domain.Artifact{ImageTag: "registry/app:release", ImageSHA256: testImageDigest}) {
+		t.Fatalf("Build() = %#v", got)
+	}
+	if input.closed {
+		t.Fatal("Build() closed caller-owned context")
+	}
+}
+
+func TestBuildReturnsDockerErrorFrameEvenWithSuccessfulHTTP(t *testing.T) {
+	adapter, _ := newHTTPAdapter(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/build" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = io.WriteString(w, `{"stream":"Step 1/1\n"}`+"\n"+`{"error":"build failed","errorDetail":{"message":"compiler failed"}}`+"\n")
+	})
+	defer adapter.Close()
+
+	_, err := adapter.Build(context.Background(), BuildSpec{Context: bytes.NewReader(nil), Tag: "app:bad"})
+	if err == nil || !strings.Contains(err.Error(), "build failed") || !strings.Contains(err.Error(), "compiler failed") {
+		t.Fatalf("Build() error = %v, want Docker error frame", err)
+	}
+}
+
+func TestInspectImageReturnsTagAndDigestAndRejectsInvalidDigest(t *testing.T) {
+	adapter, _ := newHTTPAdapter(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/images/app:valid/json" {
+			_, _ = io.WriteString(w, `{"Id":"`+testImageDigest+`"}`)
+			return
+		}
+		if r.URL.Path == "/images/app:invalid/json" {
+			_, _ = io.WriteString(w, `{"Id":"sha256:bad"}`)
+			return
+		}
+		http.NotFound(w, r)
+	})
+	defer adapter.Close()
+
+	got, err := adapter.InspectImage(context.Background(), "app:valid")
+	if err != nil {
+		t.Fatalf("InspectImage(valid) error = %v", err)
+	}
+	if got != (domain.Artifact{ImageTag: "app:valid", ImageSHA256: testImageDigest}) {
+		t.Fatalf("InspectImage(valid) = %#v", got)
+	}
+	if _, err := adapter.InspectImage(context.Background(), "app:invalid"); err == nil {
+		t.Fatal("InspectImage(invalid) returned nil error")
+	}
+}
+
+type closeTrackingReader struct {
+	io.Reader
+	closed bool
+}
+
+func (r *closeTrackingReader) Close() error {
+	r.closed = true
+	return nil
+}
+
+func newHTTPAdapter(t *testing.T, handler http.HandlerFunc) (*Adapter, <-chan string) {
+	t.Helper()
+	requests := make(chan string, 16)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		handledPath := strings.TrimPrefix(r.URL.Path, "/v1.57")
+		query := r.URL.RawQuery
+		if query != "" {
+			query = "?" + query
+		}
+		requests <- r.Method + " " + r.URL.Path + query
+		copy := r.Clone(r.Context())
+		copy.URL.Path = handledPath
+		handler(w, copy)
+	}))
+	t.Cleanup(server.Close)
+	apiClient, err := client.New(client.WithHost(server.URL))
+	if err != nil {
+		t.Fatalf("client.New() error = %v", err)
+	}
+	return &Adapter{client: apiClient}, requests
+}
 
 func TestNewNegotiatesAgainstSuppliedHost(t *testing.T) {
 	const negotiatedAPI = "1.56"
