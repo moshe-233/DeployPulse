@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -628,6 +629,106 @@ func TestNewNegotiatesAgainstSuppliedHost(t *testing.T) {
 	}
 	if got != negotiatedAPI {
 		t.Fatalf("Ping() API version = %q, want %q", got, negotiatedAPI)
+	}
+}
+
+func TestExecDialCancellation(t *testing.T) {
+	socketDir, err := os.MkdirTemp("", "dp-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(socketDir) })
+	socket := filepath.Join(socketDir, "docker.sock")
+	listener, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	adapter, err := newEngineAdapter("unix://" + socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer adapter.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	// ExecAttach uses this SDK dialer before setting up the HTTP upgrade.
+	conn, err := adapter.client.Dialer()(ctx)
+	if conn != nil {
+		_ = conn.Close()
+		t.Fatal("ExecAttach dialer opened a Unix connection with an already-canceled context")
+	}
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("ExecAttach dialer error = %v, want context.Canceled", err)
+	}
+}
+
+func TestAdapterCloseClosesBothProductionPools(t *testing.T) {
+	primary, inspect := make(chan string, 1), make(chan string, 1)
+	closed := make(chan string, 8)
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodHead && r.URL.Path == "/_ping":
+			w.Header().Set("API-Version", "1.56")
+			w.WriteHeader(http.StatusOK)
+		case r.Method == http.MethodGet && r.URL.Path == "/v1.56/version":
+			primary <- r.RemoteAddr
+			_, _ = io.WriteString(w, `{"Version":"29.9.3","ApiVersion":"1.56"}`)
+		case r.Method == http.MethodPost && r.URL.Path == "/v1.56/containers/c-1/exec":
+			_, _ = io.WriteString(w, `{"Id":"exec-1"}`)
+		case r.Method == http.MethodPost && r.URL.Path == "/v1.56/exec/exec-1/start":
+			if _, err := io.Copy(io.Discard, r.Body); err != nil {
+				t.Error(err)
+				return
+			}
+			writeHijackedExec(t, w, nil)
+		case r.Method == http.MethodGet && r.URL.Path == "/v1.56/exec/exec-1/json":
+			inspect <- r.RemoteAddr
+			_, _ = io.WriteString(w, `{"Running":false,"ExitCode":0}`)
+		default:
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL)
+			http.NotFound(w, r)
+		}
+	}))
+	server.Config.ConnState = func(conn net.Conn, state http.ConnState) {
+		if state == http.StateClosed {
+			closed <- conn.RemoteAddr().String()
+		}
+	}
+	server.Start()
+	defer server.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	adapter, err := New(ctx, "tcp://"+server.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer adapter.Close()
+	if got, err := adapter.Exec(ctx, "c-1", []string{"true"}); err != nil || got.ExitCode != 0 {
+		t.Fatalf("Exec() = %+v, %v", got, err)
+	}
+	primaryAddr, inspectAddr := <-primary, <-inspect
+	if primaryAddr == inspectAddr {
+		t.Fatal("primary and captured ExecInspect reused the same pooled connection")
+	}
+	select {
+	case addr := <-closed:
+		t.Fatalf("pooled connection %s closed before Adapter.Close()", addr)
+	default:
+	}
+	if err := adapter.Close(); err != nil {
+		t.Fatal(err)
+	}
+	pending := map[string]bool{primaryAddr: true, inspectAddr: true}
+	timeout := time.After(time.Second)
+	for len(pending) != 0 {
+		select {
+		case addr := <-closed:
+			delete(pending, addr)
+		case <-timeout:
+			t.Fatalf("Adapter.Close() left pooled connections open: %v", pending)
+		}
 	}
 }
 

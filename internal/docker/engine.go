@@ -26,10 +26,11 @@ import (
 	"github.com/opencontainers/go-digest"
 )
 
-// Adapter owns the direct Docker Engine SDK client used by the adapter layer.
+// Adapter owns the direct Docker Engine SDK clients used by the adapter layer.
 type Adapter struct {
-	client    *client.Client
-	transport *http.Transport
+	client               *client.Client
+	execInspector        *client.Client
+	execInspectTransport *http.Transport
 }
 
 // New creates an Engine adapter for host and verifies that the daemon is
@@ -64,30 +65,39 @@ func newEngineAdapter(host string) (*Adapter, error) {
 	if err != nil {
 		return nil, err
 	}
-	// Keep the SDK's socket and HTTP defaults. The wrapper only observes
-	// ExecInspect bodies for which the caller explicitly requests evidence.
-	transport := &http.Transport{}
-	if err := sockets.ConfigureTransport(transport, hostURL.Scheme, hostURL.Host); err != nil {
+	// The primary SDK client must retain its native transport: ExecAttach
+	// uses that transport's context-aware dialer before the HTTP upgrade.
+	primary, err := client.New(client.WithHost(host))
+	if err != nil {
 		return nil, err
 	}
-	apiClient, err := client.New(client.WithHost(host), client.WithHTTPClient(&http.Client{
+
+	// Only the auxiliary SDK client observes ExecInspect response bodies.
+	transport := &http.Transport{}
+	if err := sockets.ConfigureTransport(transport, hostURL.Scheme, hostURL.Host); err != nil {
+		return nil, errors.Join(err, primary.Close())
+	}
+	inspector, err := client.New(client.WithHost(host), client.WithHTTPClient(&http.Client{
 		Transport:     execInspectTransport{transport},
 		CheckRedirect: client.CheckRedirect,
 	}))
 	if err != nil {
-		return nil, err
+		return nil, errors.Join(err, primary.Close())
 	}
-	return &Adapter{client: apiClient, transport: transport}, nil
+	return &Adapter{client: primary, execInspector: inspector, execInspectTransport: transport}, nil
 }
 
-// Close releases resources owned by the underlying SDK client.
+// Close releases resources owned by both SDK clients.
 func (a *Adapter) Close() error {
 	if a == nil || a.client == nil {
 		return nil
 	}
-	if a.transport != nil {
-		// The SDK closes only transports it sees as a bare *http.Transport.
-		a.transport.CloseIdleConnections()
+	if a.execInspectTransport != nil {
+		// The SDK does not close the bare transport beneath a wrapper.
+		a.execInspectTransport.CloseIdleConnections()
+	}
+	if a.execInspector != nil {
+		return errors.Join(a.client.Close(), a.execInspector.Close())
 	}
 	return a.client.Close()
 }
@@ -375,7 +385,7 @@ func (a *Adapter) Exec(ctx context.Context, id string, command []string) (ExecRe
 	}
 	var raw bytes.Buffer
 	inspectCtx := context.WithValue(ctx, execInspectCaptureKey{}, &raw)
-	inspected, err := a.client.ExecInspect(inspectCtx, created.ID, client.ExecInspectOptions{})
+	inspected, err := a.execInspector.ExecInspect(inspectCtx, created.ID, client.ExecInspectOptions{})
 	if err != nil {
 		return ExecResult{}, fmt.Errorf("docker: inspect exec: %w", err)
 	}
