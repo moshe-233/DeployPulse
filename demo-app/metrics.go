@@ -93,6 +93,7 @@ func (m *Metrics) Observe(route, method string, status int, duration time.Durati
 	default:
 		route = "unknown"
 	}
+	method = normalizeMethod(method)
 	key := requestMetricKey{
 		route:  route,
 		method: method,
@@ -120,6 +121,23 @@ func (m *Metrics) Observe(route, method string, status int, duration time.Durati
 	}
 	metric.sum += durationSeconds
 	metric.count++
+}
+
+func normalizeMethod(method string) string {
+	switch method {
+	case http.MethodConnect,
+		http.MethodDelete,
+		http.MethodGet,
+		http.MethodHead,
+		http.MethodOptions,
+		http.MethodPatch,
+		http.MethodPost,
+		http.MethodPut,
+		http.MethodTrace:
+		return method
+	default:
+		return "OTHER"
+	}
 }
 
 func (m *Metrics) Handler() http.Handler {

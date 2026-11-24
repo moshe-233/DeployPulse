@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -12,7 +13,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
-	"os/signal"
 	"strings"
 	"syscall"
 	"testing"
@@ -102,6 +102,29 @@ func TestHandlerRecordsFinalStatus(t *testing.T) {
 	}
 }
 
+func TestCustomMethodsUseFixedMetricLabel(t *testing.T) {
+	metrics := NewMetrics()
+	handler := newHandler(serverTestConfig(FaultModeNone), metrics)
+
+	for _, method := range []string{"X-EXTENSION-ONE", "X-EXTENSION-TWO"} {
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, httptest.NewRequest(method, "/api/ping", nil))
+		if response.Code != http.StatusMethodNotAllowed {
+			t.Fatalf("%s status = %d, want %d", method, response.Code, http.StatusMethodNotAllowed)
+		}
+	}
+
+	metricsResponse := httptest.NewRecorder()
+	metrics.Handler().ServeHTTP(metricsResponse, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	body := metricsResponse.Body.String()
+	if strings.Contains(body, "X-EXTENSION-ONE") || strings.Contains(body, "X-EXTENSION-TWO") {
+		t.Fatalf("extension methods leaked into metrics:\n%s", body)
+	}
+	if !strings.Contains(body, `http_requests_total{route="/api/ping",method="OTHER",status="405"} 2`) {
+		t.Fatalf("fixed extension method label missing:\n%s", body)
+	}
+}
+
 func TestFaultModes(t *testing.T) {
 	tests := []struct {
 		name        string
@@ -135,6 +158,26 @@ func TestFaultModes(t *testing.T) {
 	}
 }
 
+func TestOOMPingDispatchesToAllocator(t *testing.T) {
+	called := false
+	handler := newHandlerWithAllocator(
+		serverTestConfig(FaultModeOOM),
+		NewMetrics(),
+		func() {
+			called = true
+		},
+	)
+
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/ping", nil))
+	if !called {
+		t.Fatal("oom allocator was not dispatched for /api/ping")
+	}
+	if response.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d", response.Code, http.StatusOK)
+	}
+}
+
 func TestMethodReturns405AndAllowHeader(t *testing.T) {
 	handler := newHandler(serverTestConfig(FaultModeNone), NewMetrics())
 
@@ -150,6 +193,67 @@ func TestMethodReturns405AndAllowHeader(t *testing.T) {
 				t.Fatalf("Allow = %q, want %q", got, http.MethodGet)
 			}
 		})
+	}
+}
+
+func TestServeRecordsOptionsStarOnRealListener(t *testing.T) {
+	config := serverTestConfig(FaultModeNone)
+	metrics := NewMetrics()
+	listener, err := net.Listen("tcp", config.ListenAddress)
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	serveDone := make(chan error, 1)
+	go func() {
+		serveDone <- serve(ctx, listener, config, metrics, slog.New(slog.NewJSONHandler(io.Discard, nil)))
+	}()
+
+	connection := dialListener(t, listener.Addr().String())
+	if _, err := fmt.Fprint(
+		connection,
+		"OPTIONS * HTTP/1.1\r\nHost: example.test\r\nConnection: close\r\n\r\n",
+	); err != nil {
+		t.Fatalf("write OPTIONS * request: %v", err)
+	}
+	response, err := http.ReadResponse(bufio.NewReader(connection), nil)
+	if err != nil {
+		t.Fatalf("read OPTIONS * response: %v", err)
+	}
+	if response.StatusCode != http.StatusMethodNotAllowed {
+		t.Fatalf("OPTIONS * status = %d, want %d", response.StatusCode, http.StatusMethodNotAllowed)
+	}
+	if got := response.Header.Get("Allow"); got != http.MethodGet {
+		t.Fatalf("OPTIONS * Allow = %q, want %q", got, http.MethodGet)
+	}
+	response.Body.Close()
+	connection.Close()
+
+	client := &http.Client{Timeout: time.Second}
+	metricsResponse, err := client.Get("http://" + listener.Addr().String() + "/metrics")
+	if err != nil {
+		t.Fatalf("scrape metrics: %v", err)
+	}
+	metricsBody, err := io.ReadAll(metricsResponse.Body)
+	metricsResponse.Body.Close()
+	if err != nil {
+		t.Fatalf("read metrics: %v", err)
+	}
+	want := `http_requests_total{route="unknown",method="OPTIONS",status="405"} 1`
+	if !strings.Contains(string(metricsBody), want) {
+		t.Fatalf("metrics missing OPTIONS * observation %q:\n%s", want, metricsBody)
+	}
+
+	cancel()
+	select {
+	case serveErr := <-serveDone:
+		if serveErr != nil {
+			t.Fatalf("serve() error = %v, want nil", serveErr)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("serve() did not return")
 	}
 }
 
@@ -298,29 +402,53 @@ func TestGracefulShutdownReturnsTimeoutError(t *testing.T) {
 
 	client := &http.Client{Timeout: time.Second}
 	waitForServer(t, client, listener.Addr().String())
-	requestDone := make(chan struct{})
+	requestDone := make(chan struct {
+		response *http.Response
+		body     []byte
+		err      error
+	}, 1)
 	go func() {
 		response, requestErr := client.Get("http://" + listener.Addr().String() + "/api/ping")
-		if requestErr == nil {
-			response.Body.Close()
+		if requestErr != nil {
+			requestDone <- struct {
+				response *http.Response
+				body     []byte
+				err      error
+			}{err: requestErr}
+			return
 		}
-		close(requestDone)
+		body, readErr := io.ReadAll(response.Body)
+		response.Body.Close()
+		requestDone <- struct {
+			response *http.Response
+			body     []byte
+			err      error
+		}{response: response, body: body, err: readErr}
 	}()
 
-	time.Sleep(10 * time.Millisecond)
+	waitForInFlight(t, client, listener.Addr().String(), 1)
 	cancel()
 
 	select {
 	case serveErr := <-serveDone:
-		if serveErr == nil {
-			t.Fatal("serve() error = nil, want shutdown timeout error")
+		if !errors.Is(serveErr, context.DeadlineExceeded) {
+			t.Fatalf("serve() error = %v, want context.DeadlineExceeded", serveErr)
 		}
 	case <-time.After(time.Second):
 		t.Fatal("serve() did not return after shutdown timeout")
 	}
 
 	select {
-	case <-requestDone:
+	case result := <-requestDone:
+		if result.err != nil {
+			t.Fatalf("in-flight request error = %v", result.err)
+		}
+		if result.response.StatusCode != http.StatusOK {
+			t.Fatalf("in-flight response status = %d, want %d", result.response.StatusCode, http.StatusOK)
+		}
+		if !strings.Contains(string(result.body), `"fault_mode":"slow"`) {
+			t.Fatalf("in-flight response body = %q, want complete slow response", result.body)
+		}
 	case <-time.After(time.Second):
 		t.Fatal("in-flight request did not finish after timeout return")
 	}
@@ -331,20 +459,24 @@ func TestSignalProcessHelper(t *testing.T) {
 		return
 	}
 
-	config := serverTestConfig(FaultModeSlow)
-	config.SlowDuration = 50 * time.Millisecond
 	metrics := NewMetrics()
-	listener, err := net.Listen("tcp", config.ListenAddress)
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		fmt.Printf("LISTEN_ERROR %v\n", err)
 		return
 	}
 	defer listener.Close()
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 	fmt.Printf("READY %s\n", listener.Addr().String())
-	err = serve(ctx, listener, config, metrics, slog.New(slog.NewJSONHandler(os.Stdout, nil)))
+	err = run(
+		os.Getenv,
+		func(string, string) (net.Listener, error) {
+			return listener, nil
+		},
+		metrics,
+		slog.New(slog.NewJSONHandler(os.Stdout, nil)),
+		nil,
+	)
 	fmt.Printf("FINAL_IN_FLIGHT %d\n", metrics.inFlight.Load())
 	if err != nil {
 		fmt.Printf("SERVE_ERROR %v\n", err)
@@ -357,7 +489,13 @@ func TestSignalLifecycle(t *testing.T) {
 			commandContext, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			command := exec.CommandContext(commandContext, os.Args[0], "-test.run=TestSignalProcessHelper")
-			command.Env = append(os.Environ(), "DEPLOYPULSE_SIGNAL_HELPER=1")
+			command.Env = append(
+				os.Environ(),
+				"DEPLOYPULSE_SIGNAL_HELPER=1",
+				"FAULT_MODE=slow",
+				"DEMO_SLOW_DURATION=500ms",
+				"APP_SHUTDOWN_TIMEOUT=1s",
+			)
 			output, input, err := os.Pipe()
 			if err != nil {
 				t.Fatalf("create output pipe: %v", err)
@@ -396,17 +534,30 @@ func TestSignalLifecycle(t *testing.T) {
 			address := strings.TrimSpace(strings.TrimPrefix(line, "READY "))
 
 			client := &http.Client{Timeout: time.Second}
-			requestDone := make(chan int, 1)
+			requestDone := make(chan struct {
+				status int
+				body   []byte
+				err    error
+			}, 1)
 			go func() {
 				response, requestErr := client.Get("http://" + address + "/api/ping")
 				if requestErr != nil {
-					requestDone <- 0
+					requestDone <- struct {
+						status int
+						body   []byte
+						err    error
+					}{err: requestErr}
 					return
 				}
-				defer response.Body.Close()
-				requestDone <- response.StatusCode
+				body, readErr := io.ReadAll(response.Body)
+				response.Body.Close()
+				requestDone <- struct {
+					status int
+					body   []byte
+					err    error
+				}{status: response.StatusCode, body: body, err: readErr}
 			}()
-			time.Sleep(10 * time.Millisecond)
+			waitForInFlight(t, client, address, 1)
 
 			if err := command.Process.Signal(signalValue); err != nil {
 				t.Fatalf("send %s: %v", signalValue, err)
@@ -417,9 +568,15 @@ func TestSignalLifecycle(t *testing.T) {
 				t.Fatalf("helper exit error = %v", waitErr)
 			}
 			select {
-			case status := <-requestDone:
-				if status != http.StatusOK {
-					t.Fatalf("in-flight status = %d, want %d", status, http.StatusOK)
+			case result := <-requestDone:
+				if result.err != nil {
+					t.Fatalf("in-flight request error = %v", result.err)
+				}
+				if result.status != http.StatusOK {
+					t.Fatalf("in-flight status = %d, want %d", result.status, http.StatusOK)
+				}
+				if !strings.Contains(string(result.body), `"fault_mode":"slow"`) {
+					t.Fatalf("in-flight response body = %q, want complete slow response", result.body)
 				}
 			case <-time.After(time.Second):
 				t.Fatal("in-flight request did not finish")
@@ -429,8 +586,23 @@ func TestSignalLifecycle(t *testing.T) {
 			if readErr != nil {
 				t.Fatalf("read helper output: %v", readErr)
 			}
-			if strings.Contains(string(remaining), "FINAL_IN_FLIGHT -") {
-				t.Fatalf("helper reported negative in-flight gauge:\n%s", remaining)
+			outputLines := strings.Split(string(remaining), "\n")
+			hasShutdownRecord := false
+			hasFinalZero := false
+			for _, outputLine := range outputLines {
+				if strings.Contains(outputLine, `"msg":"server_shutdown"`) &&
+					strings.Contains(outputLine, `"in_flight":0`) {
+					hasShutdownRecord = true
+				}
+				if outputLine == "FINAL_IN_FLIGHT 0" {
+					hasFinalZero = true
+				}
+			}
+			if !hasShutdownRecord {
+				t.Fatalf("helper output has no successful shutdown record:\n%s", remaining)
+			}
+			if !hasFinalZero {
+				t.Fatalf("helper output has no final zero in-flight gauge:\n%s", remaining)
 			}
 		})
 	}
@@ -448,4 +620,36 @@ func waitForServer(t *testing.T, client *http.Client, address string) {
 		time.Sleep(5 * time.Millisecond)
 	}
 	t.Fatalf("server at %s did not become ready", address)
+}
+
+func waitForInFlight(t *testing.T, client *http.Client, address string, want int) {
+	t.Helper()
+	deadline := time.Now().Add(time.Second)
+	wantGauge := fmt.Sprintf("http_in_flight_requests %d\n", want)
+	for time.Now().Before(deadline) {
+		response, err := client.Get("http://" + address + "/metrics")
+		if err == nil {
+			body, readErr := io.ReadAll(response.Body)
+			response.Body.Close()
+			if readErr == nil && strings.Contains(string(body), wantGauge) {
+				return
+			}
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("server at %s did not report in-flight gauge %d", address, want)
+}
+
+func dialListener(t *testing.T, address string) net.Conn {
+	t.Helper()
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		connection, err := net.Dial("tcp", address)
+		if err == nil {
+			return connection
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("listener at %s did not accept connections", address)
+	return nil
 }

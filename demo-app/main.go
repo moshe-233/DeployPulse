@@ -55,7 +55,10 @@ func newHandler(config Config, metrics *Metrics) http.Handler {
 	if metrics == nil {
 		metrics = NewMetrics()
 	}
+	return newHandlerWithAllocator(config, metrics, allocateUntilOOM)
+}
 
+func newHandlerWithAllocator(config Config, metrics *Metrics, oomAllocator func()) http.Handler {
 	return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		start := time.Now()
 		route := metricRoute(request.URL.Path)
@@ -77,7 +80,7 @@ func newHandler(config Config, metrics *Metrics) http.Handler {
 			}
 			writeJSON(recordingWriter, status, config, "")
 		case request.URL.Path == "/api/ping":
-			handlePing(recordingWriter, request, config)
+			handlePing(recordingWriter, request, config, oomAllocator)
 		case request.URL.Path == "/metrics":
 			metrics.Handler().ServeHTTP(recordingWriter, request)
 		default:
@@ -101,7 +104,7 @@ func metricRoute(path string) string {
 	}
 }
 
-func handlePing(writer http.ResponseWriter, request *http.Request, config Config) {
+func handlePing(writer http.ResponseWriter, request *http.Request, config Config, oomAllocator func()) {
 	switch config.FaultMode {
 	case FaultModeSlow:
 		timer := time.NewTimer(config.SlowDuration)
@@ -116,7 +119,7 @@ func handlePing(writer http.ResponseWriter, request *http.Request, config Config
 		writeJSON(writer, http.StatusInternalServerError, config, "injected server error")
 		return
 	case FaultModeOOM:
-		allocateUntilOOM()
+		oomAllocator()
 	}
 
 	writeJSON(writer, http.StatusOK, config, "")
@@ -160,7 +163,8 @@ func serve(ctx context.Context, listener net.Listener, config Config, metrics *M
 	}
 
 	server := &http.Server{
-		Handler: newHandler(config, metrics),
+		Handler:                      newHandler(config, metrics),
+		DisableGeneralOptionsHandler: true,
 	}
 	logger.Info("server_start", "address", listener.Addr().String())
 
@@ -210,25 +214,42 @@ func serve(ctx context.Context, listener net.Listener, config Config, metrics *M
 	return nil
 }
 
-func main() {
-	logger := slog.New(slog.NewJSONHandler(os.Stderr, nil))
-	config, err := LoadConfig(os.Getenv)
-	if err != nil {
-		logger.Error("load_config_failed", "error", err)
-		os.Exit(1)
+func run(
+	getenv func(string) string,
+	listen func(string, string) (net.Listener, error),
+	metrics *Metrics,
+	logger *slog.Logger,
+	ready func(net.Listener),
+) error {
+	if logger == nil {
+		logger = slog.New(slog.NewJSONHandler(io.Discard, nil))
 	}
 
-	listener, err := net.Listen("tcp", config.ListenAddress)
+	config, err := LoadConfig(getenv)
+	if err != nil {
+		logger.Error("load_config_failed", "error", err)
+		return err
+	}
+
+	listener, err := listen("tcp", config.ListenAddress)
 	if err != nil {
 		logger.Error("listen_failed", "address", config.ListenAddress, "error", err)
-		os.Exit(1)
+		return err
 	}
 	defer listener.Close()
+	if ready != nil {
+		ready(listener)
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	if err := serve(ctx, listener, config, NewMetrics(), logger); err != nil {
+	return serve(ctx, listener, config, metrics, logger)
+}
+
+func main() {
+	logger := slog.New(slog.NewJSONHandler(os.Stderr, nil))
+	if err := run(os.Getenv, net.Listen, NewMetrics(), logger, nil); err != nil {
 		logger.Error("server_exit", "error", err)
 		os.Exit(1)
 	}
