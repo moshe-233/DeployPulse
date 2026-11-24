@@ -1,0 +1,451 @@
+package main
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"os/signal"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+)
+
+func serverTestConfig(mode FaultMode) Config {
+	return Config{
+		ListenAddress:   "127.0.0.1:0",
+		FaultMode:       mode,
+		SlowDuration:    25 * time.Millisecond,
+		ShutdownTimeout: 500 * time.Millisecond,
+		Service:         "checkout",
+		Version:         "v42",
+		Slot:            "green",
+	}
+}
+
+func TestHandlerRoutesAndIdentity(t *testing.T) {
+	config := serverTestConfig(FaultModeNone)
+	metrics := NewMetrics()
+	handler := newHandler(config, metrics)
+
+	for _, path := range []string{"/healthz", "/api/ping"} {
+		t.Run(path, func(t *testing.T) {
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))
+
+			if response.Code != http.StatusOK {
+				t.Fatalf("status = %d, want %d", response.Code, http.StatusOK)
+			}
+			if got := response.Header().Get("Content-Type"); got != "application/json" {
+				t.Fatalf("Content-Type = %q, want application/json", got)
+			}
+
+			var body map[string]string
+			if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+				t.Fatalf("decode response: %v", err)
+			}
+			for key, want := range map[string]string{
+				"service":    config.Service,
+				"version":    config.Version,
+				"slot":       config.Slot,
+				"fault_mode": string(config.FaultMode),
+			} {
+				if body[key] != want {
+					t.Errorf("%s = %q, want %q", key, body[key], want)
+				}
+			}
+		})
+	}
+}
+
+func TestHandlerRecordsMetricsAfterRendering(t *testing.T) {
+	metrics := NewMetrics()
+	handler := newHandler(serverTestConfig(FaultModeNone), metrics)
+
+	first := httptest.NewRecorder()
+	handler.ServeHTTP(first, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if strings.Contains(first.Body.String(), `route="/metrics"`) {
+		t.Fatalf("first metrics render included its own observation:\n%s", first.Body.String())
+	}
+
+	second := httptest.NewRecorder()
+	handler.ServeHTTP(second, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	want := `http_requests_total{route="/metrics",method="GET",status="200"} 1`
+	if !strings.Contains(second.Body.String(), want) {
+		t.Fatalf("second metrics render missing prior scrape %q:\n%s", want, second.Body.String())
+	}
+}
+
+func TestHandlerRecordsFinalStatus(t *testing.T) {
+	metrics := NewMetrics()
+	handler := newHandler(serverTestConfig(FaultModeError5xx), metrics)
+
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/ping", nil))
+	if response.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want %d", response.Code, http.StatusInternalServerError)
+	}
+
+	metricsResponse := httptest.NewRecorder()
+	metrics.Handler().ServeHTTP(metricsResponse, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	want := `http_requests_total{route="/api/ping",method="GET",status="500"} 1`
+	if !strings.Contains(metricsResponse.Body.String(), want) {
+		t.Fatalf("metrics missing final status %q:\n%s", want, metricsResponse.Body.String())
+	}
+}
+
+func TestFaultModes(t *testing.T) {
+	tests := []struct {
+		name        string
+		mode        FaultMode
+		path        string
+		wantStatus  int
+		wantElapsed time.Duration
+	}{
+		{name: "none health", mode: FaultModeNone, path: "/healthz", wantStatus: http.StatusOK},
+		{name: "probe fail health", mode: FaultModeProbeFail, path: "/healthz", wantStatus: http.StatusServiceUnavailable},
+		{name: "probe fail business", mode: FaultModeProbeFail, path: "/api/ping", wantStatus: http.StatusOK},
+		{name: "slow business", mode: FaultModeSlow, path: "/api/ping", wantStatus: http.StatusOK, wantElapsed: 15 * time.Millisecond},
+		{name: "error business", mode: FaultModeError5xx, path: "/api/ping", wantStatus: http.StatusInternalServerError},
+		{name: "oom health", mode: FaultModeOOM, path: "/healthz", wantStatus: http.StatusOK},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			handler := newHandler(serverTestConfig(test.mode), NewMetrics())
+			start := time.Now()
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, test.path, nil))
+
+			if response.Code != test.wantStatus {
+				t.Fatalf("status = %d, want %d", response.Code, test.wantStatus)
+			}
+			if test.wantElapsed > 0 && time.Since(start) < test.wantElapsed {
+				t.Fatalf("request completed in %v, want at least %v", time.Since(start), test.wantElapsed)
+			}
+		})
+	}
+}
+
+func TestMethodReturns405AndAllowHeader(t *testing.T) {
+	handler := newHandler(serverTestConfig(FaultModeNone), NewMetrics())
+
+	for _, method := range []string{http.MethodHead, http.MethodPost} {
+		t.Run(method, func(t *testing.T) {
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, httptest.NewRequest(method, "/api/ping", nil))
+
+			if response.Code != http.StatusMethodNotAllowed {
+				t.Fatalf("status = %d, want %d", response.Code, http.StatusMethodNotAllowed)
+			}
+			if got := response.Header().Get("Allow"); got != http.MethodGet {
+				t.Fatalf("Allow = %q, want %q", got, http.MethodGet)
+			}
+		})
+	}
+}
+
+func TestUnknownPathUsesFixedMetricRoute(t *testing.T) {
+	metrics := NewMetrics()
+	handler := newHandler(serverTestConfig(FaultModeNone), metrics)
+	rawPath := "/arbitrary/customer-123"
+
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, rawPath, nil))
+	if response.Code != http.StatusNotFound {
+		t.Fatalf("status = %d, want %d", response.Code, http.StatusNotFound)
+	}
+
+	metricsResponse := httptest.NewRecorder()
+	metrics.Handler().ServeHTTP(metricsResponse, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	body := metricsResponse.Body.String()
+	if strings.Contains(body, rawPath) {
+		t.Fatalf("raw path leaked into metrics:\n%s", body)
+	}
+	want := `http_requests_total{route="unknown",method="GET",status="404"} 1`
+	if !strings.Contains(body, want) {
+		t.Fatalf("metrics missing fixed unknown route %q:\n%s", want, body)
+	}
+}
+
+func TestSlowRequestCancellationStopsWaitingAndBalancesGauge(t *testing.T) {
+	config := serverTestConfig(FaultModeSlow)
+	config.SlowDuration = 200 * time.Millisecond
+	metrics := NewMetrics()
+	handler := newHandler(config, metrics)
+
+	requestContext, cancel := context.WithCancel(context.Background())
+	request := httptest.NewRequest(http.MethodGet, "/api/ping", nil).WithContext(requestContext)
+	response := httptest.NewRecorder()
+	done := make(chan struct{})
+	start := time.Now()
+	go func() {
+		handler.ServeHTTP(response, request)
+		close(done)
+	}()
+
+	time.Sleep(10 * time.Millisecond)
+	cancel()
+
+	select {
+	case <-done:
+	case <-time.After(100 * time.Millisecond):
+		t.Fatal("canceled slow request did not return promptly")
+	}
+	if elapsed := time.Since(start); elapsed >= config.SlowDuration {
+		t.Fatalf("canceled request took %v, want less than %v", elapsed, config.SlowDuration)
+	}
+
+	metricsResponse := httptest.NewRecorder()
+	metrics.Handler().ServeHTTP(metricsResponse, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	body := metricsResponse.Body.String()
+	if !strings.Contains(body, "http_in_flight_requests 0\n") {
+		t.Fatalf("in-flight gauge did not return to zero:\n%s", body)
+	}
+}
+
+func TestGracefulShutdownDrainsInFlightAndRejectsNewWork(t *testing.T) {
+	config := serverTestConfig(FaultModeSlow)
+	config.SlowDuration = 100 * time.Millisecond
+	metrics := NewMetrics()
+	listener, err := net.Listen("tcp", config.ListenAddress)
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	serveDone := make(chan error, 1)
+	go func() {
+		serveDone <- serve(ctx, listener, config, metrics, slog.New(slog.NewJSONHandler(io.Discard, nil)))
+	}()
+
+	client := &http.Client{Timeout: time.Second}
+	waitForServer(t, client, listener.Addr().String())
+	requestDone := make(chan *http.Response, 1)
+	go func() {
+		response, requestErr := client.Get("http://" + listener.Addr().String() + "/api/ping")
+		if requestErr != nil {
+			requestDone <- &http.Response{StatusCode: 0}
+			return
+		}
+		requestDone <- response
+	}()
+
+	time.Sleep(10 * time.Millisecond)
+	cancel()
+
+	rejected := false
+	for attempt := 0; attempt < 20; attempt++ {
+		_, requestErr := client.Get("http://" + listener.Addr().String() + "/api/ping")
+		if requestErr != nil {
+			rejected = true
+			break
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	if !rejected {
+		t.Fatal("new request was accepted after shutdown began")
+	}
+
+	select {
+	case response := <-requestDone:
+		defer response.Body.Close()
+		if response.StatusCode != http.StatusOK {
+			t.Fatalf("in-flight request status = %d, want %d", response.StatusCode, http.StatusOK)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("in-flight request did not complete")
+	}
+
+	select {
+	case serveErr := <-serveDone:
+		if serveErr != nil {
+			t.Fatalf("serve() error = %v, want nil", serveErr)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("serve() did not return")
+	}
+
+	if got := metrics.inFlight.Load(); got != 0 {
+		t.Fatalf("in-flight gauge = %d, want 0", got)
+	}
+}
+
+func TestGracefulShutdownReturnsTimeoutError(t *testing.T) {
+	config := serverTestConfig(FaultModeSlow)
+	config.SlowDuration = 100 * time.Millisecond
+	config.ShutdownTimeout = 10 * time.Millisecond
+	metrics := NewMetrics()
+	listener, err := net.Listen("tcp", config.ListenAddress)
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	serveDone := make(chan error, 1)
+	go func() {
+		serveDone <- serve(ctx, listener, config, metrics, slog.New(slog.NewJSONHandler(io.Discard, nil)))
+	}()
+
+	client := &http.Client{Timeout: time.Second}
+	waitForServer(t, client, listener.Addr().String())
+	requestDone := make(chan struct{})
+	go func() {
+		response, requestErr := client.Get("http://" + listener.Addr().String() + "/api/ping")
+		if requestErr == nil {
+			response.Body.Close()
+		}
+		close(requestDone)
+	}()
+
+	time.Sleep(10 * time.Millisecond)
+	cancel()
+
+	select {
+	case serveErr := <-serveDone:
+		if serveErr == nil {
+			t.Fatal("serve() error = nil, want shutdown timeout error")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("serve() did not return after shutdown timeout")
+	}
+
+	select {
+	case <-requestDone:
+	case <-time.After(time.Second):
+		t.Fatal("in-flight request did not finish after timeout return")
+	}
+}
+
+func TestSignalProcessHelper(t *testing.T) {
+	if os.Getenv("DEPLOYPULSE_SIGNAL_HELPER") != "1" {
+		return
+	}
+
+	config := serverTestConfig(FaultModeSlow)
+	config.SlowDuration = 50 * time.Millisecond
+	metrics := NewMetrics()
+	listener, err := net.Listen("tcp", config.ListenAddress)
+	if err != nil {
+		fmt.Printf("LISTEN_ERROR %v\n", err)
+		return
+	}
+	defer listener.Close()
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	fmt.Printf("READY %s\n", listener.Addr().String())
+	err = serve(ctx, listener, config, metrics, slog.New(slog.NewJSONHandler(os.Stdout, nil)))
+	fmt.Printf("FINAL_IN_FLIGHT %d\n", metrics.inFlight.Load())
+	if err != nil {
+		fmt.Printf("SERVE_ERROR %v\n", err)
+	}
+}
+
+func TestSignalLifecycle(t *testing.T) {
+	for _, signalValue := range []os.Signal{syscall.SIGTERM, os.Interrupt} {
+		t.Run(signalValue.String(), func(t *testing.T) {
+			commandContext, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			command := exec.CommandContext(commandContext, os.Args[0], "-test.run=TestSignalProcessHelper")
+			command.Env = append(os.Environ(), "DEPLOYPULSE_SIGNAL_HELPER=1")
+			output, input, err := os.Pipe()
+			if err != nil {
+				t.Fatalf("create output pipe: %v", err)
+			}
+			defer output.Close()
+			command.Stdout = input
+			command.Stderr = io.Discard
+			if err := command.Start(); err != nil {
+				input.Close()
+				t.Fatalf("start helper: %v", err)
+			}
+			input.Close()
+
+			reader := bufio.NewReader(output)
+			readyLine := make(chan string, 1)
+			go func() {
+				line, readErr := reader.ReadString('\n')
+				if readErr != nil {
+					readyLine <- "READ_ERROR " + readErr.Error()
+					return
+				}
+				readyLine <- line
+			}()
+
+			var line string
+			select {
+			case line = <-readyLine:
+			case <-time.After(time.Second):
+				_ = command.Process.Kill()
+				t.Fatal("helper did not become ready")
+			}
+			if !strings.HasPrefix(line, "READY ") {
+				_ = command.Process.Kill()
+				t.Fatalf("helper readiness = %q", line)
+			}
+			address := strings.TrimSpace(strings.TrimPrefix(line, "READY "))
+
+			client := &http.Client{Timeout: time.Second}
+			requestDone := make(chan int, 1)
+			go func() {
+				response, requestErr := client.Get("http://" + address + "/api/ping")
+				if requestErr != nil {
+					requestDone <- 0
+					return
+				}
+				defer response.Body.Close()
+				requestDone <- response.StatusCode
+			}()
+			time.Sleep(10 * time.Millisecond)
+
+			if err := command.Process.Signal(signalValue); err != nil {
+				t.Fatalf("send %s: %v", signalValue, err)
+			}
+
+			waitErr := command.Wait()
+			if waitErr != nil {
+				t.Fatalf("helper exit error = %v", waitErr)
+			}
+			select {
+			case status := <-requestDone:
+				if status != http.StatusOK {
+					t.Fatalf("in-flight status = %d, want %d", status, http.StatusOK)
+				}
+			case <-time.After(time.Second):
+				t.Fatal("in-flight request did not finish")
+			}
+
+			remaining, readErr := io.ReadAll(reader)
+			if readErr != nil {
+				t.Fatalf("read helper output: %v", readErr)
+			}
+			if strings.Contains(string(remaining), "FINAL_IN_FLIGHT -") {
+				t.Fatalf("helper reported negative in-flight gauge:\n%s", remaining)
+			}
+		})
+	}
+}
+
+func waitForServer(t *testing.T, client *http.Client, address string) {
+	t.Helper()
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		response, err := client.Get("http://" + address + "/healthz")
+		if err == nil {
+			response.Body.Close()
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("server at %s did not become ready", address)
+}
