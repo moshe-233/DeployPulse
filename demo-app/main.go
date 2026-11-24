@@ -11,6 +11,8 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"runtime"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -55,10 +57,11 @@ func newHandler(config Config, metrics *Metrics) http.Handler {
 	if metrics == nil {
 		metrics = NewMetrics()
 	}
-	return newHandlerWithAllocator(config, metrics, allocateUntilOOM)
+	return newHandlerWithAllocator(config, metrics, allocateOOMMemory)
 }
 
 func newHandlerWithAllocator(config Config, metrics *Metrics, oomAllocator func()) http.Handler {
+	var oomAttempted atomic.Bool
 	return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		start := time.Now()
 		route := metricRoute(request.URL.Path)
@@ -80,7 +83,7 @@ func newHandlerWithAllocator(config Config, metrics *Metrics, oomAllocator func(
 			}
 			writeJSON(recordingWriter, status, config, "")
 		case request.URL.Path == "/api/ping":
-			handlePing(recordingWriter, request, config, oomAllocator)
+			handlePing(recordingWriter, request, config, oomAllocator, &oomAttempted)
 		case request.URL.Path == "/metrics":
 			metrics.Handler().ServeHTTP(recordingWriter, request)
 		default:
@@ -104,7 +107,7 @@ func metricRoute(path string) string {
 	}
 }
 
-func handlePing(writer http.ResponseWriter, request *http.Request, config Config, oomAllocator func()) {
+func handlePing(writer http.ResponseWriter, request *http.Request, config Config, oomAllocator func(), oomAttempted *atomic.Bool) {
 	switch config.FaultMode {
 	case FaultModeSlow:
 		timer := time.NewTimer(config.SlowDuration)
@@ -119,7 +122,13 @@ func handlePing(writer http.ResponseWriter, request *http.Request, config Config
 		writeJSON(writer, http.StatusInternalServerError, config, "injected server error")
 		return
 	case FaultModeOOM:
+		if !oomAttempted.CompareAndSwap(false, true) {
+			writeJSON(writer, http.StatusInternalServerError, config, "OOM injection already started")
+			return
+		}
 		oomAllocator()
+		writeJSON(writer, http.StatusInternalServerError, config, "OOM injection failed: allocation completed without an OOM kill")
+		return
 	}
 
 	writeJSON(writer, http.StatusOK, config, "")
@@ -140,18 +149,23 @@ func writeJSON(writer http.ResponseWriter, status int, config Config, message st
 	}
 }
 
-func allocateUntilOOM() {
-	const blockSize = 1 << 20
+func allocateOOMMemory() {
+	const (
+		blockSize  = 1 << 20
+		blockCount = 40
+	)
 
 	pageSize := os.Getpagesize()
-	blocks := make([][]byte, 0)
-	for {
+	blocks := make([][]byte, 0, blockCount)
+	for blockIndex := 0; blockIndex < blockCount; blockIndex++ {
 		block := make([]byte, blockSize)
 		for offset := 0; offset < len(block); offset += pageSize {
-			block[offset] = byte(offset / pageSize)
+			block[offset] = byte(blockIndex)
 		}
 		blocks = append(blocks, block)
+		time.Sleep(time.Millisecond)
 	}
+	runtime.KeepAlive(blocks)
 }
 
 func serve(ctx context.Context, listener net.Listener, config Config, metrics *Metrics, logger *slog.Logger) error {
@@ -219,7 +233,6 @@ func run(
 	listen func(string, string) (net.Listener, error),
 	metrics *Metrics,
 	logger *slog.Logger,
-	ready func(net.Listener),
 ) error {
 	if logger == nil {
 		logger = slog.New(slog.NewJSONHandler(io.Discard, nil))
@@ -237,9 +250,6 @@ func run(
 		return err
 	}
 	defer listener.Close()
-	if ready != nil {
-		ready(listener)
-	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -249,7 +259,7 @@ func run(
 
 func main() {
 	logger := slog.New(slog.NewJSONHandler(os.Stderr, nil))
-	if err := run(os.Getenv, net.Listen, NewMetrics(), logger, nil); err != nil {
+	if err := run(os.Getenv, net.Listen, NewMetrics(), logger); err != nil {
 		logger.Error("server_exit", "error", err)
 		os.Exit(1)
 	}

@@ -14,8 +14,10 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -158,23 +160,70 @@ func TestFaultModes(t *testing.T) {
 	}
 }
 
-func TestOOMPingDispatchesToAllocator(t *testing.T) {
-	called := false
+func TestOOMPingAttemptsAllocationOnceAndReportsFailure(t *testing.T) {
+	var attempts atomic.Int32
+	started := make(chan struct{})
+	allocatorContext, releaseAllocator := context.WithCancel(context.Background())
+	defer releaseAllocator()
 	handler := newHandlerWithAllocator(
 		serverTestConfig(FaultModeOOM),
 		NewMetrics(),
 		func() {
-			called = true
+			if attempts.Add(1) == 1 {
+				close(started)
+				<-allocatorContext.Done()
+			}
 		},
 	)
 
-	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/ping", nil))
-	if !called {
-		t.Fatal("oom allocator was not dispatched for /api/ping")
+	request := func(path string) *httptest.ResponseRecorder {
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))
+		return response
 	}
-	if response.Code != http.StatusOK {
-		t.Fatalf("status = %d, want %d", response.Code, http.StatusOK)
+	startRequest := func(path string) <-chan *httptest.ResponseRecorder {
+		done := make(chan *httptest.ResponseRecorder, 1)
+		go func() { done <- request(path) }()
+		return done
+	}
+	awaitResponse := func(done <-chan *httptest.ResponseRecorder) *httptest.ResponseRecorder {
+		t.Helper()
+		select {
+		case response := <-done:
+			return response
+		case <-time.After(time.Second):
+			t.Fatal("request did not complete")
+			return nil
+		}
+	}
+
+	first := startRequest("/api/ping")
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("OOM allocator did not start")
+	}
+
+	if response := awaitResponse(startRequest("/healthz")); response.Code != http.StatusOK {
+		t.Errorf("health status during allocation = %d, want %d", response.Code, http.StatusOK)
+	}
+	if response := awaitResponse(startRequest("/api/ping")); response.Code != http.StatusInternalServerError {
+		t.Errorf("concurrent ping status = %d, want %d", response.Code, http.StatusInternalServerError)
+	}
+
+	releaseAllocator()
+	response := awaitResponse(first)
+	if response.Code != http.StatusInternalServerError {
+		t.Errorf("status after allocation returned = %d, want %d", response.Code, http.StatusInternalServerError)
+	}
+	if !strings.Contains(response.Body.String(), "allocation completed without an OOM kill") {
+		t.Errorf("response did not explain why OOM injection failed: %s", response.Body.String())
+	}
+	if response := awaitResponse(startRequest("/api/ping")); response.Code != http.StatusInternalServerError {
+		t.Errorf("later ping status = %d, want %d", response.Code, http.StatusInternalServerError)
+	}
+	if got := attempts.Load(); got != 1 {
+		t.Errorf("allocator attempts = %d, want 1", got)
 	}
 }
 
@@ -281,106 +330,152 @@ func TestUnknownPathUsesFixedMetricRoute(t *testing.T) {
 }
 
 func TestSlowRequestCancellationStopsWaitingAndBalancesGauge(t *testing.T) {
-	config := serverTestConfig(FaultModeSlow)
-	config.SlowDuration = 200 * time.Millisecond
-	metrics := NewMetrics()
-	handler := newHandler(config, metrics)
+	synctest.Test(t, func(t *testing.T) {
+		config := serverTestConfig(FaultModeSlow)
+		config.SlowDuration = 200 * time.Millisecond
+		metrics := NewMetrics()
+		handler := newHandler(config, metrics)
 
-	requestContext, cancel := context.WithCancel(context.Background())
-	request := httptest.NewRequest(http.MethodGet, "/api/ping", nil).WithContext(requestContext)
-	response := httptest.NewRecorder()
-	done := make(chan struct{})
-	start := time.Now()
-	go func() {
-		handler.ServeHTTP(response, request)
-		close(done)
-	}()
+		requestContext, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		request := httptest.NewRequestWithContext(requestContext, http.MethodGet, "/api/ping", nil)
+		response := httptest.NewRecorder()
+		done := make(chan struct{})
+		start := time.Now()
+		go func() {
+			handler.ServeHTTP(response, request)
+			close(done)
+		}()
 
-	time.Sleep(10 * time.Millisecond)
-	cancel()
+		synctest.Wait()
+		if got := metrics.inFlight.Load(); got != 1 {
+			t.Fatalf("in-flight gauge before cancellation = %d, want 1", got)
+		}
+		cancel()
 
-	select {
-	case <-done:
-	case <-time.After(100 * time.Millisecond):
-		t.Fatal("canceled slow request did not return promptly")
-	}
-	if elapsed := time.Since(start); elapsed >= config.SlowDuration {
-		t.Fatalf("canceled request took %v, want less than %v", elapsed, config.SlowDuration)
-	}
+		select {
+		case <-done:
+		case <-time.After(100 * time.Millisecond):
+			t.Fatal("canceled slow request did not return promptly")
+		}
+		if elapsed := time.Since(start); elapsed >= config.SlowDuration {
+			t.Fatalf("canceled request took %v, want less than %v", elapsed, config.SlowDuration)
+		}
+		if response.Code != 499 {
+			t.Errorf("canceled response status = %d, want 499", response.Code)
+		}
 
-	metricsResponse := httptest.NewRecorder()
-	metrics.Handler().ServeHTTP(metricsResponse, httptest.NewRequest(http.MethodGet, "/metrics", nil))
-	body := metricsResponse.Body.String()
-	if !strings.Contains(body, "http_in_flight_requests 0\n") {
-		t.Fatalf("in-flight gauge did not return to zero:\n%s", body)
-	}
+		metricsResponse := httptest.NewRecorder()
+		metrics.Handler().ServeHTTP(metricsResponse, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+		body := metricsResponse.Body.String()
+		for _, want := range []string{
+			`http_requests_total{route="/api/ping",method="GET",status="499"} 1`,
+			`http_request_duration_seconds_count{route="/api/ping",method="GET"} 1`,
+			`http_request_duration_seconds_bucket{route="/api/ping",method="GET",le="+Inf"} 1`,
+			`http_in_flight_requests 0`,
+		} {
+			if !strings.Contains(body, want+"\n") {
+				t.Errorf("metrics missing %q:\n%s", want, body)
+			}
+		}
+	})
+}
+
+type shutdownTestListener struct {
+	net.Listener
+	closed chan struct{}
+}
+
+func (listener shutdownTestListener) Close() error {
+	err := listener.Listener.Close()
+	close(listener.closed)
+	return err
 }
 
 func TestGracefulShutdownDrainsInFlightAndRejectsNewWork(t *testing.T) {
 	config := serverTestConfig(FaultModeSlow)
-	config.SlowDuration = 100 * time.Millisecond
+	config.SlowDuration = 250 * time.Millisecond
 	metrics := NewMetrics()
 	listener, err := net.Listen("tcp", config.ListenAddress)
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
+	defer listener.Close()
+	shutdownListener := shutdownTestListener{Listener: listener, closed: make(chan struct{})}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	serveDone := make(chan error, 1)
+	type shutdownResult struct {
+		err      error
+		inFlight int64
+	}
+	serveDone := make(chan shutdownResult, 1)
 	go func() {
-		serveDone <- serve(ctx, listener, config, metrics, slog.New(slog.NewJSONHandler(io.Discard, nil)))
+		serveErr := serve(ctx, shutdownListener, config, metrics, slog.New(slog.NewJSONHandler(io.Discard, nil)))
+		serveDone <- shutdownResult{err: serveErr, inFlight: metrics.inFlight.Load()}
 	}()
 
-	client := &http.Client{Timeout: time.Second}
-	waitForServer(t, client, listener.Addr().String())
-	requestDone := make(chan *http.Response, 1)
+	client := &http.Client{
+		Transport: &http.Transport{DisableKeepAlives: true},
+		Timeout:   time.Second,
+	}
+	address := listener.Addr().String()
+	waitForServer(t, client, address)
+	type requestResult struct {
+		status int
+		body   []byte
+		err    error
+	}
+	requestDone := make(chan requestResult, 1)
 	go func() {
-		response, requestErr := client.Get("http://" + listener.Addr().String() + "/api/ping")
+		response, requestErr := client.Get("http://" + address + "/api/ping")
 		if requestErr != nil {
-			requestDone <- &http.Response{StatusCode: 0}
+			requestDone <- requestResult{err: requestErr}
 			return
 		}
-		requestDone <- response
+		body, readErr := io.ReadAll(response.Body)
+		response.Body.Close()
+		requestDone <- requestResult{status: response.StatusCode, body: body, err: readErr}
 	}()
 
-	time.Sleep(10 * time.Millisecond)
+	waitForInFlight(t, client, address, 1)
 	cancel()
 
-	rejected := false
-	for attempt := 0; attempt < 20; attempt++ {
-		_, requestErr := client.Get("http://" + listener.Addr().String() + "/api/ping")
-		if requestErr != nil {
-			rejected = true
-			break
-		}
-		time.Sleep(2 * time.Millisecond)
+	select {
+	case <-shutdownListener.closed:
+	case <-time.After(time.Second):
+		t.Fatal("shutdown did not close the listener")
 	}
-	if !rejected {
+	if response, requestErr := client.Get("http://" + address + "/api/ping"); requestErr == nil {
+		response.Body.Close()
 		t.Fatal("new request was accepted after shutdown began")
 	}
 
 	select {
-	case response := <-requestDone:
-		defer response.Body.Close()
-		if response.StatusCode != http.StatusOK {
-			t.Fatalf("in-flight request status = %d, want %d", response.StatusCode, http.StatusOK)
+	case result := <-requestDone:
+		if result.err != nil {
+			t.Fatalf("in-flight request error = %v", result.err)
+		}
+		if result.status != http.StatusOK {
+			t.Fatalf("in-flight request status = %d, want %d", result.status, http.StatusOK)
+		}
+		if !strings.Contains(string(result.body), `"fault_mode":"slow"`) {
+			t.Fatalf("in-flight response body = %q, want complete slow response", result.body)
 		}
 	case <-time.After(time.Second):
 		t.Fatal("in-flight request did not complete")
 	}
 
 	select {
-	case serveErr := <-serveDone:
-		if serveErr != nil {
-			t.Fatalf("serve() error = %v, want nil", serveErr)
+	case result := <-serveDone:
+		if result.err != nil {
+			t.Fatalf("serve() error = %v, want nil", result.err)
+		}
+		if result.inFlight != 0 {
+			t.Fatalf("in-flight gauge when serve returned = %d, want 0", result.inFlight)
 		}
 	case <-time.After(time.Second):
 		t.Fatal("serve() did not return")
-	}
-
-	if got := metrics.inFlight.Load(); got != 0 {
-		t.Fatalf("in-flight gauge = %d, want 0", got)
 	}
 }
 
@@ -475,7 +570,6 @@ func TestSignalProcessHelper(t *testing.T) {
 		},
 		metrics,
 		slog.New(slog.NewJSONHandler(os.Stdout, nil)),
-		nil,
 	)
 	fmt.Printf("FINAL_IN_FLIGHT %d\n", metrics.inFlight.Load())
 	if err != nil {
