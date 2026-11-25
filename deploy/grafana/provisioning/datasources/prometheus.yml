@@ -1,0 +1,13 @@
+apiVersion: 1
+
+datasources:
+  - name: DeployPulse Prometheus
+    type: prometheus
+    uid: deploypulse-prometheus
+    access: proxy
+    url: http://prometheus:9090
+    isDefault: true
+    editable: false
+    jsonData:
+      httpMethod: POST
+      timeInterval: 5s

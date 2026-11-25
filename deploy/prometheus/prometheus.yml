@@ -1,0 +1,25 @@
+global:
+  scrape_interval: 5s
+  evaluation_interval: 5s
+
+rule_files:
+  - /etc/prometheus/rules/alerts.yml
+
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: ["alertmanager:9093"]
+
+scrape_configs:
+  - job_name: deploypulse-business
+    metrics_path: /metrics
+    honor_labels: false
+    file_sd_configs:
+      - files: ["/etc/prometheus/targets/*.json"]
+        refresh_interval: 1s
+
+  - job_name: deploypulse-control-plane
+    metrics_path: /metrics
+    honor_labels: false
+    static_configs:
+      - targets: ["172.30.0.1:9081"]

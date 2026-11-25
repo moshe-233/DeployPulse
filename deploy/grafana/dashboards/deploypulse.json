@@ -1,0 +1,165 @@
+{
+  "uid": "deploypulse",
+  "title": "DeployPulse",
+  "tags": ["deploypulse"],
+  "schemaVersion": 39,
+  "version": 1,
+  "editable": false,
+  "refresh": "5s",
+  "time": {"from": "now-15m", "to": "now"},
+  "templating": {
+    "list": [
+      {
+        "name": "service",
+        "type": "query",
+        "datasource": {"type": "prometheus", "uid": "deploypulse-prometheus"},
+        "query": "label_values(up{job=\"deploypulse-business\"}, service)",
+        "refresh": 2,
+        "multi": true,
+        "includeAll": true,
+        "allValue": ".*",
+        "current": {"text": "All", "value": "$__all"}
+      },
+      {
+        "name": "deploy_id",
+        "type": "query",
+        "datasource": {"type": "prometheus", "uid": "deploypulse-prometheus"},
+        "query": "label_values(up{job=\"deploypulse-business\",service=~\"${service:regex}\"}, deploy_id)",
+        "refresh": 2,
+        "multi": true,
+        "includeAll": true,
+        "allValue": ".*",
+        "current": {"text": "All", "value": "$__all"}
+      },
+      {
+        "name": "version",
+        "type": "query",
+        "datasource": {"type": "prometheus", "uid": "deploypulse-prometheus"},
+        "query": "label_values(up{job=\"deploypulse-business\",service=~\"${service:regex}\",deploy_id=~\"${deploy_id:regex}\"}, version)",
+        "refresh": 2,
+        "multi": true,
+        "includeAll": true,
+        "allValue": ".*",
+        "current": {"text": "All", "value": "$__all"}
+      },
+      {
+        "name": "slot",
+        "type": "query",
+        "datasource": {"type": "prometheus", "uid": "deploypulse-prometheus"},
+        "query": "label_values(up{job=\"deploypulse-business\",service=~\"${service:regex}\",deploy_id=~\"${deploy_id:regex}\",version=~\"${version:regex}\"}, slot)",
+        "refresh": 2,
+        "multi": true,
+        "includeAll": true,
+        "allValue": ".*",
+        "current": {"text": "All", "value": "$__all"}
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "title": "Business targets up",
+      "type": "timeseries",
+      "gridPos": {"x": 0, "y": 0, "w": 12, "h": 8},
+      "fieldConfig": {"defaults": {"noValue": "No data", "min": 0, "max": 1, "custom": {"spanNulls": false}}},
+      "targets": [{
+        "refId": "A",
+        "datasource": {"type": "prometheus", "uid": "deploypulse-prometheus"},
+        "expr": "up{job=\"deploypulse-business\",service=~\"${service:regex}\",deploy_id=~\"${deploy_id:regex}\",version=~\"${version:regex}\",slot=~\"${slot:regex}\"}",
+        "legendFormat": "{{service}} / {{deploy_id}} / {{version}} / {{slot}}"
+      }]
+    },
+    {
+      "id": 2,
+      "title": "Requests in 15 seconds",
+      "type": "timeseries",
+      "gridPos": {"x": 12, "y": 0, "w": 12, "h": 8},
+      "fieldConfig": {"defaults": {"noValue": "No data", "unit": "short", "custom": {"spanNulls": false}}},
+      "targets": [{
+        "refId": "A",
+        "datasource": {"type": "prometheus", "uid": "deploypulse-prometheus"},
+        "expr": "sum by (service,deploy_id,version,slot) (increase(http_requests_total{route=\"/api/ping\",service=~\"${service:regex}\",deploy_id=~\"${deploy_id:regex}\",version=~\"${version:regex}\",slot=~\"${slot:regex}\"}[15s]))",
+        "legendFormat": "{{service}} / {{deploy_id}} / {{version}} / {{slot}}"
+      }]
+    },
+    {
+      "id": 3,
+      "title": "P99 request duration",
+      "description": "No data when the window contains no observed request latency.",
+      "type": "timeseries",
+      "gridPos": {"x": 0, "y": 8, "w": 12, "h": 8},
+      "fieldConfig": {"defaults": {"noValue": "No data", "unit": "s", "custom": {"spanNulls": false}}},
+      "targets": [{
+        "refId": "A",
+        "datasource": {"type": "prometheus", "uid": "deploypulse-prometheus"},
+        "expr": "histogram_quantile(0.99, sum by (le,service,deploy_id,version,slot) (rate(http_request_duration_seconds_bucket{route=\"/api/ping\",service=~\"${service:regex}\",deploy_id=~\"${deploy_id:regex}\",version=~\"${version:regex}\",slot=~\"${slot:regex}\"}[15s])))",
+        "legendFormat": "{{service}} / {{deploy_id}} / {{version}} / {{slot}}"
+      }]
+    },
+    {
+      "id": 4,
+      "title": "5xx fraction",
+      "type": "timeseries",
+      "gridPos": {"x": 12, "y": 8, "w": 12, "h": 8},
+      "fieldConfig": {"defaults": {"noValue": "No data", "unit": "percentunit", "custom": {"spanNulls": false}}},
+      "targets": [{
+        "refId": "A",
+        "datasource": {"type": "prometheus", "uid": "deploypulse-prometheus"},
+        "expr": "sum by (service,deploy_id,version,slot) (rate(http_requests_total{route=\"/api/ping\",status=~\"5..\",service=~\"${service:regex}\",deploy_id=~\"${deploy_id:regex}\",version=~\"${version:regex}\",slot=~\"${slot:regex}\"}[15s])) / sum by (service,deploy_id,version,slot) (rate(http_requests_total{route=\"/api/ping\",service=~\"${service:regex}\",deploy_id=~\"${deploy_id:regex}\",version=~\"${version:regex}\",slot=~\"${slot:regex}\"}[15s]))",
+        "legendFormat": "{{service}} / {{deploy_id}} / {{version}} / {{slot}}"
+      }]
+    },
+    {
+      "id": 5,
+      "title": "In-flight requests",
+      "type": "timeseries",
+      "gridPos": {"x": 0, "y": 16, "w": 12, "h": 8},
+      "fieldConfig": {"defaults": {"noValue": "No data", "unit": "short", "custom": {"spanNulls": false}}},
+      "targets": [{
+        "refId": "A",
+        "datasource": {"type": "prometheus", "uid": "deploypulse-prometheus"},
+        "expr": "http_in_flight_requests{job=\"deploypulse-business\",service=~\"${service:regex}\",deploy_id=~\"${deploy_id:regex}\",version=~\"${version:regex}\",slot=~\"${slot:regex}\"}",
+        "legendFormat": "{{service}} / {{deploy_id}} / {{version}} / {{slot}}"
+      }]
+    },
+    {
+      "id": 6,
+      "title": "Container memory",
+      "type": "timeseries",
+      "gridPos": {"x": 12, "y": 16, "w": 12, "h": 8},
+      "fieldConfig": {"defaults": {"noValue": "No data", "unit": "bytes", "custom": {"spanNulls": false}}},
+      "targets": [{
+        "refId": "A",
+        "datasource": {"type": "prometheus", "uid": "deploypulse-prometheus"},
+        "expr": "deploypulse_container_memory_bytes{service=~\"${service:regex}\",deploy_id=~\"${deploy_id:regex}\",version=~\"${version:regex}\",slot=~\"${slot:regex}\"}",
+        "legendFormat": "{{service}} / {{deploy_id}} / {{version}} / {{slot}}"
+      }]
+    },
+    {
+      "id": 7,
+      "title": "Circuit open",
+      "type": "timeseries",
+      "gridPos": {"x": 0, "y": 24, "w": 12, "h": 8},
+      "fieldConfig": {"defaults": {"noValue": "No data", "min": 0, "max": 1, "custom": {"spanNulls": false}}},
+      "targets": [{
+        "refId": "A",
+        "datasource": {"type": "prometheus", "uid": "deploypulse-prometheus"},
+        "expr": "deploypulse_circuit_open{service=~\"${service:regex}\"}",
+        "legendFormat": "{{service}}"
+      }]
+    },
+    {
+      "id": 8,
+      "title": "Deployment outcomes in 5 minutes",
+      "type": "timeseries",
+      "gridPos": {"x": 12, "y": 24, "w": 12, "h": 8},
+      "fieldConfig": {"defaults": {"noValue": "No data", "unit": "short", "custom": {"spanNulls": false}}},
+      "targets": [{
+        "refId": "A",
+        "datasource": {"type": "prometheus", "uid": "deploypulse-prometheus"},
+        "expr": "sum by (service,trigger_type,result) (increase(deploypulse_deployments_total{service=~\"${service:regex}\"}[5m]))",
+        "legendFormat": "{{service}} / {{trigger_type}} / {{result}}"
+      }]
+    }
+  ]
+}

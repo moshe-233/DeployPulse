@@ -1,0 +1,20 @@
+global: {}
+
+route:
+  # Webhook persistence and rollback handling are delivered by P3-07.
+  receiver: deploypulse-webhook
+  group_by:
+    - alertname
+    - service
+    - deploy_id
+    - version
+    - slot
+  group_wait: 5s
+  group_interval: 30s
+  repeat_interval: 4h
+
+receivers:
+  - name: deploypulse-webhook
+    webhook_configs:
+      - url: http://172.30.0.1:9081/webhook/alertmanager
+        send_resolved: true
