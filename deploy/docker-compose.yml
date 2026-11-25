@@ -1,0 +1,111 @@
+name: deploypulse
+
+services:
+  nginx:
+    image: docker.io/library/nginx:1.30.7-alpine@sha256:4d1d4ce08432dc7dfe4af762cb224ce6b5273ae878f41e020ea2425d02ea91a4
+    container_name: deploypulse-nginx
+    command: ["nginx", "-c", "/etc/nginx/generated/nginx.conf", "-g", "daemon off;"]
+    ports:
+      - "127.0.0.1:8080:80"
+    restart: unless-stopped
+    volumes:
+      - type: bind
+        source: ${DEPLOYPULSE_NGINX_RUNTIME_DIR:-./generated/nginx}
+        target: /etc/nginx/generated
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./nginx
+        target: /etc/nginx/deploypulse
+        read_only: true
+        bind:
+          create_host_path: false
+    networks:
+      - deploypulse-net
+
+  prometheus:
+    image: quay.io/prometheus/prometheus:v3.5.5@sha256:540bbdc8c081f679c6b01b203c8824c9c12bb324fc22ad5d71768c8b717a00e4
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+    ports:
+      - "127.0.0.1:9090:9090"
+    restart: unless-stopped
+    volumes:
+      - type: bind
+        source: ./prometheus
+        target: /etc/prometheus
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${DEPLOYPULSE_TARGETS_DIR:-./generated/targets}
+        target: /etc/prometheus/targets
+        read_only: true
+        bind:
+          create_host_path: false
+      - prometheus-data:/prometheus
+    networks:
+      - deploypulse-net
+
+  alertmanager:
+    image: quay.io/prometheus/alertmanager:v0.33.0@sha256:2e39a6678c8895b1fc5e304e0cd9b45dc30713c51882c70bf4e0e266763c8b82
+    command:
+      - "--config.file=/etc/alertmanager/alertmanager.yml"
+    ports:
+      - "127.0.0.1:9093:9093"
+    restart: unless-stopped
+    volumes:
+      - type: bind
+        source: ./alertmanager
+        target: /etc/alertmanager
+        read_only: true
+        bind:
+          create_host_path: false
+      - alertmanager-data:/alertmanager
+    networks:
+      - deploypulse-net
+
+  grafana:
+    image: docker.io/grafana/grafana:12.4.15@sha256:e8e2751f6d838529b13c5f876791404d0e2c35171f9638ee3ae56835e34226a9
+    user: "${DEPLOYPULSE_GRAFANA_UID:-1000}:${DEPLOYPULSE_GRAFANA_GID:-1000}"
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD__FILE: /run/secrets/grafana_admin_password
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+    ports:
+      - "127.0.0.1:3000:3000"
+    restart: unless-stopped
+    volumes:
+      - type: bind
+        source: ./grafana/provisioning
+        target: /etc/grafana/provisioning
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./grafana/dashboards
+        target: /var/lib/grafana/dashboards
+        read_only: true
+        bind:
+          create_host_path: false
+      - grafana-data:/var/lib/grafana
+    secrets:
+      - grafana_admin_password
+    networks:
+      - deploypulse-net
+
+networks:
+  deploypulse-net:
+    name: deploypulse-net
+    external: true
+
+volumes:
+  prometheus-data:
+  alertmanager-data:
+  grafana-data:
+
+secrets:
+  grafana_admin_password:
+    file: ${DEPLOYPULSE_GRAFANA_ADMIN_PASSWORD_FILE:-../data/secrets/grafana_admin_password}

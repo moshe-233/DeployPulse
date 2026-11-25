@@ -1,0 +1,18 @@
+groups:
+  - name: deploypulse-business
+    rules:
+      - alert: DeployPulseHighLatency
+        expr: histogram_quantile(0.99, sum by (le,service,deploy_id,version,slot) (rate(http_request_duration_seconds_bucket{route="/api/ping"}[15s]))) > 1 and on(service,deploy_id,version,slot) sum by (service,deploy_id,version,slot) (increase(http_requests_total{route="/api/ping"}[15s])) > 0
+        for: 15s
+        labels:
+          severity: critical
+        annotations:
+          summary: DeployPulse business latency is high
+
+      - alert: DeployPulseHighErrorRate
+        expr: sum by (service,deploy_id,version,slot) (rate(http_requests_total{route="/api/ping",status=~"5.."}[15s])) / sum by (service,deploy_id,version,slot) (rate(http_requests_total{route="/api/ping"}[15s])) > 0.05 and on(service,deploy_id,version,slot) sum by (service,deploy_id,version,slot) (increase(http_requests_total{route="/api/ping"}[15s])) > 0
+        for: 15s
+        labels:
+          severity: critical
+        annotations:
+          summary: DeployPulse business error rate is high
