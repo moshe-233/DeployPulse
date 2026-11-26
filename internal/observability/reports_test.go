@@ -486,3 +486,50 @@ func TestPersistRejectsMalformedCanonicalJSONOnRetry(t *testing.T) {
 		t.Fatal("Persist accepted malformed existing JSON")
 	}
 }
+
+func TestRecoverRejectsMissingNestedRequiredFields(t *testing.T) {
+	tests := []struct {
+		name   string
+		mutate func(map[string]any)
+	}{
+		{
+			name: "inspect container id",
+			mutate: func(value map[string]any) {
+				delete(value["inspect"].(map[string]any)["value"].(map[string]any), "container_id")
+			},
+		},
+		{
+			name: "cgroup local events",
+			mutate: func(value map[string]any) {
+				delete(value["current_cgroup"].(map[string]any)["value"].(map[string]any), "memory_events_local")
+			},
+		},
+		{
+			name: "tcp established",
+			mutate: func(value map[string]any) {
+				frame := value["samples"].(map[string]any)["frames"].([]any)[0].(map[string]any)
+				delete(frame["tcp_netns"].(map[string]any)["value"].(map[string]any), "established")
+			},
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			reporter, root := testReporter(t)
+			if _, err := reporter.Persist(context.Background(), testEvidence()); err != nil {
+				t.Fatal(err)
+			}
+			data := readReportJSON(t, root)
+			test.mutate(data)
+			rewritten, err := json.MarshalIndent(data, "", "  ")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(reportJSONPath(root), append(rewritten, '\n'), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := reporter.Recover(context.Background(), testReportID); err == nil {
+				t.Fatal("Recover accepted canonical JSON with a missing nested field")
+			}
+		})
+	}
+}

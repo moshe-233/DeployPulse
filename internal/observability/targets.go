@@ -47,6 +47,9 @@ func NewTargetWriter(dir string) Targets {
 	if err != nil {
 		absolute = filepath.Clean(dir)
 	}
+	if real, err := filepath.EvalSymlinks(absolute); err == nil {
+		absolute = real
+	}
 	writer := &targetWriter{dir: absolute}
 	writer.resetHooks()
 	return writer

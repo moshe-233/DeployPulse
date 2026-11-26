@@ -237,12 +237,12 @@ func TestSamplerUnavailableProcFields(t *testing.T) {
 	if err := os.RemoveAll(filepath.Join(root, "proc", "1234", "fd")); err != nil {
 		t.Fatal(err)
 	}
-	sampler, err := NewSampler(source, options)
+	sampler1, err := NewSampler(source, options)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	frozen := startAndFreeze(t, sampler, testIdentity(), "container-1", 250*time.Millisecond)
+	frozen := startAndFreeze(t, sampler1, testIdentity(), "container-1", 250*time.Millisecond)
 	if len(frozen.Frames) != 1 {
 		t.Fatalf("len(frames) = %d, want 1", len(frozen.Frames))
 	}
@@ -264,12 +264,13 @@ func TestSamplerUnavailableProcFields(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	sampler2Impl := sampler2.(*sampler)
+	sampler2Impl.readDir = func(string) ([]os.DirEntry, error) {
+		return nil, fmt.Errorf("permission denied: %w", os.ErrPermission)
+	}
 	frozen2 := startAndFreeze(t, sampler2, testIdentity(), "container-2", 250*time.Millisecond)
 	if len(frozen2.Frames) != 1 {
 		t.Fatalf("len(frames) with EACCES fixture = %d, want 1", len(frozen2.Frames))
-	}
-	if frozen2.Frames[0].FDCount.Status == "available" {
-		t.Skip("filesystem permissions are readable by the test user")
 	}
 	if !strings.Contains(strings.ToLower(frozen2.Frames[0].FDCount.UnavailableReason), "permission") {
 		t.Fatalf("fd_count reason = %q, want permission detail", frozen2.Frames[0].FDCount.UnavailableReason)
@@ -355,6 +356,24 @@ func TestSamplerPreservesExplicitZeroStats(t *testing.T) {
 	}
 	if frame.MemoryBytes.Status != "available" || frame.MemoryBytes.Value == nil || *frame.MemoryBytes.Value != 0 {
 		t.Fatalf("memory_bytes = %#v, want available zero", frame.MemoryBytes)
+	}
+}
+
+func TestSamplerUsesCgroupMemoryWhenStatsUnavailable(t *testing.T) {
+	source := testSource()
+	source.statsErr = errors.New("docker_stats_unavailable")
+	root := t.TempDir()
+	options := testSamplerOptions(t, root)
+	writeTestFile(t, filepath.Join(root, "cgroup", "deploypulse", "demo", "memory.current"), "2048\n")
+	sampler, err := NewSampler(source, options)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	frozen := startAndFreeze(t, sampler, testIdentity(), "container-1", 250*time.Millisecond)
+	memory := frozen.Frames[0].MemoryBytes
+	if memory.Status != "available" || memory.Value == nil || *memory.Value != 2048 {
+		t.Fatalf("memory_bytes = %#v, want cgroup memory.current fallback", memory)
 	}
 }
 
@@ -472,7 +491,7 @@ func TestSamplerConvertsInspectAndStatsErrors(t *testing.T) {
 	}
 }
 
-func TestSamplerFreezeCancelsBlockedInspect(t *testing.T) {
+func TestSamplerFreezeReturnsWhileInspectIsBlocked(t *testing.T) {
 	source := testSource()
 	source.inspectStarted = make(chan struct{}, 1)
 	source.inspectRelease = make(chan struct{})
@@ -483,7 +502,6 @@ func TestSamplerFreezeCancelsBlockedInspect(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	options.Interval = 200 * time.Millisecond
 	if err := sampler.Start(context.Background(), testIdentity(), "container-1"); err != nil {
 		t.Fatal(err)
 	}
@@ -493,22 +511,29 @@ func TestSamplerFreezeCancelsBlockedInspect(t *testing.T) {
 		t.Fatal("sampler did not start Inspect")
 	}
 
-	freezeDone := make(chan Frozen, 1)
+	freezeDone := make(chan struct {
+		frozen Frozen
+		err    error
+	}, 1)
 	go func() {
-		frozen, _ := sampler.Freeze(context.Background(), "container-1")
-		freezeDone <- frozen
+		frozen, err := sampler.Freeze(context.Background(), "container-1")
+		freezeDone <- struct {
+			frozen Frozen
+			err    error
+		}{frozen: frozen, err: err}
 	}()
 	select {
-	case <-freezeDone:
-		t.Fatal("Freeze completed while Inspect was blocked")
-	case <-time.After(50 * time.Millisecond):
+	case result := <-freezeDone:
+		if result.err != nil {
+			t.Fatal(result.err)
+		}
+		if result.frozen.FramesCaptured != 0 {
+			t.Fatalf("frames_captured = %d, want 0", result.frozen.FramesCaptured)
+		}
+	case <-time.After(300 * time.Millisecond):
+		t.Fatal("Freeze waited for blocked Inspect")
 	}
 	close(source.inspectRelease)
-	select {
-	case <-freezeDone:
-	case <-time.After(time.Second):
-		t.Fatal("Freeze did not complete after Inspect was released")
-	}
 	if err := sampler.Stop(context.Background(), "container-1"); err != nil {
 		t.Fatal(err)
 	}

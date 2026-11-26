@@ -79,18 +79,18 @@ type canonicalReading[T any] struct {
 }
 
 type canonicalInspect struct {
-	OOMKilled   bool   `json:"oom_killed"`
-	ExitCode    int    `json:"exit_code"`
+	OOMKilled   *bool  `json:"oom_killed"`
+	ExitCode    *int   `json:"exit_code"`
 	ContainerID string `json:"container_id"`
 }
 
 type canonicalCgroup struct {
-	MemoryEvents      map[string]uint64 `json:"memory_events"`
-	MemoryEventsLocal map[string]uint64 `json:"memory_events_local"`
+	MemoryEvents      *map[string]uint64 `json:"memory_events"`
+	MemoryEventsLocal *map[string]uint64 `json:"memory_events_local"`
 }
 
 type canonicalTCP struct {
-	Established uint64 `json:"established"`
+	Established *uint64 `json:"established"`
 }
 
 type canonicalMemoryLimit struct {
@@ -409,7 +409,7 @@ func canonicalizeEvidence(evidence Evidence) (canonicalReport, error) {
 		return canonicalReport{}, err
 	}
 	if incident.Source == domain.DockerOOM {
-		if inspect.Status != "available" || inspect.Value == nil || !inspect.Value.OOMKilled {
+		if inspect.Status != "available" || inspect.Value == nil || inspect.Value.OOMKilled == nil || !*inspect.Value.OOMKilled {
 			return canonicalReport{}, errors.New("docker_oom requires available OOMKilled=true Inspect evidence")
 		}
 	}
@@ -569,8 +569,8 @@ func decodeInspect(raw json.RawMessage) (canonicalInspect, error) {
 	if err := decodeStrict(raw, &value); err != nil {
 		return canonicalInspect{}, err
 	}
-	if value.ContainerID == "" {
-		return canonicalInspect{}, errors.New("inspect container_id is required")
+	if value.ContainerID == "" || value.OOMKilled == nil || value.ExitCode == nil {
+		return canonicalInspect{}, errors.New("inspect required fields are missing")
 	}
 	return value, nil
 }
@@ -585,7 +585,7 @@ func decodeTCP(raw json.RawMessage) (canonicalTCP, error) {
 	if value.Established == nil {
 		return canonicalTCP{}, errors.New("tcp established is required")
 	}
-	return canonicalTCP{Established: *value.Established}, nil
+	return canonicalTCP{Established: value.Established}, nil
 }
 
 func decodeCgroup(raw json.RawMessage) (canonicalCgroup, error) {
@@ -600,8 +600,8 @@ func decodeCgroup(raw json.RawMessage) (canonicalCgroup, error) {
 		return canonicalCgroup{}, errors.New("both cgroup event views are required")
 	}
 	return canonicalCgroup{
-		MemoryEvents:      copyCounters(*value.MemoryEvents),
-		MemoryEventsLocal: copyCounters(*value.MemoryEventsLocal),
+		MemoryEvents:      pointer(copyCounters(*value.MemoryEvents)),
+		MemoryEventsLocal: pointer(copyCounters(*value.MemoryEventsLocal)),
 	}, nil
 }
 
@@ -667,6 +667,11 @@ func validateCanonical(value canonicalReport) error {
 	if err := validateCanonicalReading(value.Inspect); err != nil {
 		return fmt.Errorf("canonical inspect: %w", err)
 	}
+	if value.Inspect.Status == "available" {
+		if value.Inspect.Value.ContainerID == "" || value.Inspect.Value.OOMKilled == nil || value.Inspect.Value.ExitCode == nil {
+			return errors.New("canonical inspect required fields are missing")
+		}
+	}
 	if err := validateCanonicalReading(value.Logs); err != nil {
 		return fmt.Errorf("canonical logs: %w", err)
 	}
@@ -675,6 +680,11 @@ func validateCanonical(value canonicalReport) error {
 	}
 	if err := validateCanonicalReading(value.CurrentCgroup); err != nil {
 		return fmt.Errorf("canonical cgroup: %w", err)
+	}
+	if value.CurrentCgroup.Status == "available" {
+		if value.CurrentCgroup.Value.MemoryEvents == nil || value.CurrentCgroup.Value.MemoryEventsLocal == nil {
+			return errors.New("canonical cgroup event views are incomplete")
+		}
 	}
 	if value.Samples.SampleIntervalMS < 200 || value.Samples.SampleIntervalMS > 5000 {
 		return errors.New("canonical sample interval is invalid")
@@ -706,11 +716,20 @@ func validateCanonical(value canonicalReport) error {
 		if err := validateCanonicalReading(frame.TCPNetNS); err != nil {
 			return fmt.Errorf("canonical frame %d tcp: %w", index, err)
 		}
+		if frame.TCPNetNS.Status == "available" && frame.TCPNetNS.Value.Established == nil {
+			return fmt.Errorf("canonical frame %d tcp established is missing", index)
+		}
 		if err := validateCanonicalReading(frame.MemoryEvents); err != nil {
 			return fmt.Errorf("canonical frame %d events: %w", index, err)
 		}
+		if frame.MemoryEvents.Status == "available" && frame.MemoryEvents.Value == nil {
+			return fmt.Errorf("canonical frame %d memory events are missing", index)
+		}
 		if err := validateCanonicalReading(frame.MemoryEventsLocal); err != nil {
 			return fmt.Errorf("canonical frame %d local events: %w", index, err)
+		}
+		if frame.MemoryEventsLocal.Status == "available" && frame.MemoryEventsLocal.Value == nil {
+			return fmt.Errorf("canonical frame %d local memory events are missing", index)
 		}
 		if err := validateCanonicalReading(frame.MemoryLimit); err != nil {
 			return fmt.Errorf("canonical frame %d limit: %w", index, err)
@@ -738,8 +757,11 @@ func validateCanonical(value canonicalReport) error {
 		return errors.New("canonical report base path is invalid")
 	}
 	if value.TriggerSource == domain.DockerOOM &&
-		(value.Inspect.Status != "available" || value.Inspect.Value == nil || !value.Inspect.Value.OOMKilled) {
+		(value.Inspect.Status != "available" || value.Inspect.Value == nil || value.Inspect.Value.OOMKilled == nil || !*value.Inspect.Value.OOMKilled) {
 		return errors.New("canonical docker_oom report lacks OOMKilled proof")
+	}
+	if value.Samples.UnavailableReason != nil && *value.Samples.UnavailableReason == "" {
+		return errors.New("canonical sample unavailable reason is empty")
 	}
 	return nil
 }
@@ -832,6 +854,10 @@ func copyCounters(value map[string]uint64) map[string]uint64 {
 		result[key] = counter
 	}
 	return result
+}
+
+func pointer[T any](value T) *T {
+	return &value
 }
 
 func copyTime(value *time.Time) *time.Time {
