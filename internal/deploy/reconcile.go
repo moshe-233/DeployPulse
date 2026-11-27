@@ -3,9 +3,12 @@ package deploy
 import (
 	"context"
 	"errors"
-	"github.com/moshe-233/DeployPulse/internal/domain"
-	"github.com/moshe-233/DeployPulse/internal/store"
 	"time"
+
+	"github.com/moshe-233/DeployPulse/internal/docker"
+	"github.com/moshe-233/DeployPulse/internal/domain"
+	"github.com/moshe-233/DeployPulse/internal/nginx"
+	"github.com/moshe-233/DeployPulse/internal/store"
 )
 
 func (c *coordinator) reconcileDeployment(ctx context.Context, deployment domain.Deployment, instanceID string) error {
@@ -15,14 +18,59 @@ func (c *coordinator) reconcileDeployment(ctx context.Context, deployment domain
 	if deployment.State == domain.Observing {
 		return c.reconcileObserving(ctx, deployment, instanceID)
 	}
-	return c.options.Store.Fail(ctx, storeFailure(deployment, "interrupted_by_restart", deployment.Trigger == domain.AutoRollback))
+	if deployment.State == domain.Prechecking {
+		c.cleanupInterrupted(ctx, deployment)
+	}
+	return c.options.Store.Fail(ctx, storeFailure(c, deployment, "interrupted_by_restart", deployment.Trigger == domain.AutoRollback))
 }
 func (c *coordinator) reconcileSwitching(ctx context.Context, d domain.Deployment, instanceID string) error {
+	active, activeErr := c.options.Nginx.ReadActive(ctx, d.Service)
 	traffic, err := c.options.Nginx.ObserveTraffic(ctx, d.Service)
-	if err == nil && traffic.Identity.DeployID == d.ID && d.ContainerID != nil {
-		return c.options.Store.EnterObservation(ctx, switchedFor(d, c.options.Now()), instanceID, c.options.PID)
+	identity := domain.Identity{Service: d.Service, DeployID: d.ID, Version: d.Artifact.Version, Slot: d.TargetSlot}
+	if err == nil && activeErr == nil && traffic.Identity == identity && active.Identity == identity && d.ContainerID != nil {
+		old, oldErr := c.previousUpstream(ctx, d)
+		if oldErr != nil {
+			return oldErr
+		}
+		var drainedOld *nginx.Upstream
+		if old.ContainerID != "" {
+			drain, drainErr := c.options.Nginx.Drain(ctx, old)
+			if drainErr != nil {
+				return c.options.Store.Fail(ctx, storeFailure(c, d, "drain_failed", d.Trigger == domain.AutoRollback))
+			}
+			if !drain.Completed {
+				switched := c.options.Now()
+				return c.options.Store.Fail(ctx, store.Failure{
+					Transition: store.Transition{DeployID: d.ID, From: domain.Switching, To: domain.Failed, Now: switched},
+					Reason:     "drain_timeout_in_flight", ActiveSlot: &d.TargetSlot, SwitchedAt: &switched,
+					FailureThreshold: c.options.FailureLimit, ForceOpen: d.Trigger == domain.AutoRollback,
+				})
+			}
+			drainedOld = &old
+		}
+		now := c.options.Now()
+		if err := c.options.Store.EnterObservation(ctx, store.Switched{
+			Transition:  store.Transition{DeployID: d.ID, From: domain.Switching, To: domain.Observing, Now: now},
+			ContainerID: valueOrEmpty(d.ContainerID), SwitchedAt: now, ObservationDeadline: now.Add(c.options.Observe),
+		}, instanceID, c.options.PID); err != nil {
+			return err
+		}
+		if drainedOld != nil {
+			_ = c.options.Targets.Remove(ctx, drainedOld.Identity)
+			_ = c.options.Sampler.Stop(ctx, drainedOld.ContainerID)
+			_ = c.options.Docker.Remove(ctx, drainedOld.ContainerID, drainedOld.Identity.DeployID)
+		}
+		return nil
 	}
-	return c.options.Store.Fail(ctx, storeFailure(d, "interrupted_before_reload", d.Trigger == domain.AutoRollback))
+	if activeErr == nil && active.Identity == identity {
+		if candidate, recoverErr := c.options.Nginx.RecoverChange(ctx, d.Service); recoverErr == nil && candidate.Upstream.Identity == identity {
+			if change, beginErr := c.options.Nginx.BeginChange(ctx, d.Service); beginErr == nil {
+				_ = change.Restore(ctx, candidate)
+				_ = change.Close()
+			}
+		}
+	}
+	return c.options.Store.Fail(ctx, storeFailure(c, d, "interrupted_before_reload", d.Trigger == domain.AutoRollback))
 }
 func (c *coordinator) reconcileObserving(ctx context.Context, d domain.Deployment, instanceID string) error {
 	if d.ContainerID == nil {
@@ -30,18 +78,81 @@ func (c *coordinator) reconcileObserving(ctx context.Context, d domain.Deploymen
 	}
 	state, err := c.options.Docker.Inspect(ctx, *d.ContainerID)
 	if err != nil || !state.Running {
-		_, err = c.HandleEvent(ctx, domain.Event{Identity: domain.Identity{Service: d.Service, DeployID: d.ID, Version: d.Artifact.Version, Slot: d.TargetSlot}, Source: domain.DockerDie, ContainerID: *d.ContainerID, StartsAt: c.options.Now(), ReceivedAt: c.options.Now(), Firing: true})
+		eventAt := c.options.Now()
+		if d.ObservationDeadline != nil && !eventAt.Before(*d.ObservationDeadline) {
+			eventAt = d.ObservationDeadline.Add(-time.Nanosecond)
+		}
+		_, err = c.HandleEvent(ctx, domain.Event{Identity: domain.Identity{Service: d.Service, DeployID: d.ID, Version: d.Artifact.Version, Slot: d.TargetSlot}, Source: domain.DockerDie, ContainerID: *d.ContainerID, StartsAt: eventAt, ReceivedAt: c.options.Now(), Firing: true})
 		return err
+	}
+	traffic, trafficErr := c.options.Nginx.ObserveTraffic(ctx, d.Service)
+	identity := domain.Identity{Service: d.Service, DeployID: d.ID, Version: d.Artifact.Version, Slot: d.TargetSlot}
+	if trafficErr != nil || traffic.Identity != identity {
+		if trafficErr != nil {
+			return trafficErr
+		}
+		return errors.New("deploy: observing traffic identity mismatch")
 	}
 	if d.ObservationDeadline != nil && !c.options.Now().Before(*d.ObservationDeadline) {
 		return c.options.Store.Complete(ctx, store.Completion{Transition: store.Transition{DeployID: d.ID, From: domain.Observing, To: domain.Succeeded, Now: c.options.Now()}, FailureThreshold: c.options.FailureLimit})
 	}
+	if err := c.options.Sampler.Start(ctx, identity, *d.ContainerID); err != nil {
+		return err
+	}
+	if d.ObservationDeadline != nil {
+		c.scheduleObservation(d.Service, d.ID, *d.ObservationDeadline)
+	}
 	return c.options.Store.RebindLock(ctx, domain.Lock{Service: d.Service, DeployID: d.ID, HolderInstanceID: instanceID, HolderPID: c.options.PID, AcquiredAt: c.options.Now(), ExpiresAt: c.options.Now().Add(c.options.LockTTL)})
 }
 
-func storeFailure(d domain.Deployment, reason string, force bool) store.Failure {
-	return store.Failure{Transition: store.Transition{DeployID: d.ID, From: d.State, To: domain.Failed, Now: time.Now().UTC()}, Reason: reason, FailureThreshold: 3, ForceOpen: force}
+func (c *coordinator) previousUpstream(ctx context.Context, deployment domain.Deployment) (nginx.Upstream, error) {
+	managed, err := c.options.Docker.ListManaged(ctx, deployment.Service)
+	if err != nil {
+		return nginx.Upstream{}, err
+	}
+	for _, container := range managed {
+		if container.Identity.Service != deployment.Service || container.Identity.Slot == deployment.TargetSlot || container.ID == valueOrEmpty(deployment.ContainerID) {
+			continue
+		}
+		if container.Address == "" {
+			continue
+		}
+		return nginx.Upstream{Identity: container.Identity, ContainerID: container.ID, Address: container.Address}, nil
+	}
+	return nginx.Upstream{}, nil
 }
-func switchedFor(d domain.Deployment, now time.Time) store.Switched {
-	return store.Switched{Transition: store.Transition{DeployID: d.ID, From: domain.Switching, To: domain.Observing, Now: now}, ContainerID: valueOrEmpty(d.ContainerID), SwitchedAt: now, ObservationDeadline: now.Add(60 * time.Second)}
+
+func (c *coordinator) cleanupInterrupted(ctx context.Context, deployment domain.Deployment) {
+	identity := domain.Identity{Service: deployment.Service, DeployID: deployment.ID, Version: deployment.Artifact.Version, Slot: deployment.TargetSlot}
+	containers := make([]docker.Container, 0, 1)
+	if deployment.ContainerID != nil {
+		if state, err := c.options.Docker.Inspect(ctx, *deployment.ContainerID); err == nil {
+			containers = append(containers, state)
+		}
+	} else if managed, err := c.options.Docker.ListManaged(ctx, deployment.Service); err == nil {
+		for _, container := range managed {
+			if container.Identity == identity {
+				containers = append(containers, container)
+			}
+		}
+	}
+	for _, container := range containers {
+		if container.Identity != identity {
+			continue
+		}
+		_ = c.options.Targets.Remove(ctx, identity)
+		_ = c.options.Sampler.Stop(ctx, container.ID)
+		if container.Running {
+			_ = c.options.Docker.SignalTERM(ctx, container.ID)
+			_, _ = c.options.Docker.WaitExited(ctx, container.ID)
+		}
+		_ = c.options.Docker.Remove(ctx, container.ID, deployment.ID)
+	}
+}
+
+func storeFailure(c *coordinator, d domain.Deployment, reason string, force bool) store.Failure {
+	return store.Failure{Transition: store.Transition{DeployID: d.ID, From: d.State, To: domain.Failed, Now: c.options.Now()}, Reason: reason, FailureThreshold: c.options.FailureLimit, ForceOpen: force || d.Trigger == domain.AutoRollback}
+}
+func switchedFor(d domain.Deployment, now time.Time, observe time.Duration) store.Switched {
+	return store.Switched{Transition: store.Transition{DeployID: d.ID, From: domain.Switching, To: domain.Observing, Now: now}, ContainerID: valueOrEmpty(d.ContainerID), SwitchedAt: now, ObservationDeadline: now.Add(observe)}
 }

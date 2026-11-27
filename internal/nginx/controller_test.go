@@ -23,6 +23,9 @@ type controllerTestEngine struct {
 	commands    [][]string
 	signalCount int
 	inspect     docker.Container
+	inspectSeq  []docker.Container
+	workerSeq   []string
+	workerIndex int
 }
 
 func (e *controllerTestEngine) Ping(context.Context) (string, error) { return "", errors.New("unused") }
@@ -48,6 +51,11 @@ func (e *controllerTestEngine) Start(context.Context, string) error { return err
 func (e *controllerTestEngine) Inspect(context.Context, string) (docker.Container, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if len(e.inspectSeq) > 0 {
+		value := e.inspectSeq[0]
+		e.inspectSeq = e.inspectSeq[1:]
+		return value, nil
+	}
 	return e.inspect, nil
 }
 func (e *controllerTestEngine) ListManaged(context.Context, string) ([]docker.Container, error) {
@@ -69,6 +77,14 @@ func (e *controllerTestEngine) Exec(_ context.Context, containerID string, comma
 		return result, nil
 	}
 	if len(command) == 3 && command[2] == workerProbe {
+		if len(e.workerSeq) > 0 {
+			index := e.workerIndex
+			if index >= len(e.workerSeq) {
+				index = len(e.workerSeq) - 1
+			}
+			e.workerIndex++
+			return docker.ExecResult{Stdout: []byte(e.workerSeq[index])}, nil
+		}
 		return docker.ExecResult{Stdout: []byte("10:123")}, nil
 	}
 	if containerID == "nginx" {
@@ -147,6 +163,19 @@ func TestChangePrepareWritesMetadataBackupAndRevision(t *testing.T) {
 	}
 	if string(liveAfter) != "worker_processes auto;\n" {
 		t.Fatalf("Prepare replaced live config: %q", liveAfter)
+	}
+}
+
+func TestRenderedConfigKeepsDefaultReadinessServer(t *testing.T) {
+	config := string(renderConfig(map[string]Upstream{
+		"payments": {
+			Identity:    domain.Identity{Service: "payments", DeployID: "d_123", Version: "v2", Slot: domain.Green},
+			ContainerID: "container-2",
+			Address:     "172.30.0.8:8080",
+		},
+	}))
+	if !strings.Contains(config, "listen 80 default_server;") || !strings.Contains(config, `location = /readyz { return 200 "ready\n"; }`) {
+		t.Fatalf("rendered config lost default readiness server:\n%s", config)
 	}
 }
 
@@ -235,6 +264,9 @@ func TestControllerSerializesGlobalChanges(t *testing.T) {
 
 func TestObserveTrafficMatchesFullIdentity(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if request.URL.Path != "/api/ping" {
+			t.Errorf("traffic probe path = %s, want /api/ping", request.URL.Path)
+		}
 		_, _ = io.WriteString(writer, `{"service":"payments","version":"v2","slot":"green","deploy_id":"d_123"}`)
 	}))
 	defer server.Close()
@@ -309,5 +341,159 @@ func TestActiveConfigAndRestoreAcrossServices(t *testing.T) {
 		if _, err := ctl.ReadActive(t.Context(), s); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestDrainRequiresBothSignalsBeforeTERM(t *testing.T) {
+	root := t.TempDir()
+	old := Upstream{Identity: domain.Identity{Service: "payments", DeployID: "d_old", Version: "v1", Slot: domain.Blue}, ContainerID: "old-container", Address: "127.0.0.1:18081"}
+	newUpstream := Upstream{Identity: domain.Identity{Service: "payments", DeployID: "d_new", Version: "v2", Slot: domain.Green}, ContainerID: "new-container", Address: "127.0.0.1:18082"}
+	metrics := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(writer, "http_in_flight_requests 0\n")
+	}))
+	defer metrics.Close()
+	old.Address = strings.TrimPrefix(metrics.URL, "http://")
+	if err := os.WriteFile(filepath.Join(root, "nginx.conf"), renderConfig(map[string]Upstream{"payments": old}), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	engine := &controllerTestEngine{
+		execResults: map[string]docker.ExecResult{
+			"nginx\x00-t\x00-c\x00/etc/nginx/generated/nginx.conf.candidate-payments-d_new": {},
+			"nginx\x00-s\x00reload\x00-c\x00/etc/nginx/generated/nginx.conf":                {},
+		},
+		inspect:   docker.Container{ID: old.ContainerID, Identity: old.Identity, Running: true},
+		workerSeq: []string{"10:123", "10:123", "20:456"},
+	}
+	controller := newControllerTest(t, engine, root)
+	change, err := controller.BeginChange(t.Context(), "payments")
+	if err != nil {
+		t.Fatal(err)
+	}
+	candidate, err := change.Prepare(t.Context(), newUpstream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := change.Validate(t.Context(), candidate); err != nil {
+		t.Fatal(err)
+	}
+	if err := change.Activate(t.Context(), candidate); err != nil {
+		t.Fatal(err)
+	}
+	if err := change.Close(); err != nil {
+		t.Fatal(err)
+	}
+	result, err := controller.Drain(t.Context(), old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.Completed || result.InFlight != 0 || result.OldWorkersAlive {
+		t.Fatalf("drain result = %+v", result)
+	}
+	if engine.signalCount != 1 {
+		t.Fatalf("SignalTERM count = %d, want 1", engine.signalCount)
+	}
+}
+
+func TestDrainTimeoutDoesNotTERMOldContainer(t *testing.T) {
+	root := t.TempDir()
+	old := Upstream{Identity: domain.Identity{Service: "payments", DeployID: "d_old", Version: "v1", Slot: domain.Blue}, ContainerID: "old-container", Address: "127.0.0.1:18081"}
+	newUpstream := Upstream{Identity: domain.Identity{Service: "payments", DeployID: "d_new", Version: "v2", Slot: domain.Green}, ContainerID: "new-container", Address: "127.0.0.1:18082"}
+	metrics := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(writer, "http_in_flight_requests 1\n")
+	}))
+	defer metrics.Close()
+	old.Address = strings.TrimPrefix(metrics.URL, "http://")
+	if err := os.WriteFile(filepath.Join(root, "nginx.conf"), renderConfig(map[string]Upstream{"payments": old}), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	engine := &controllerTestEngine{
+		execResults: map[string]docker.ExecResult{
+			"nginx\x00-t\x00-c\x00/etc/nginx/generated/nginx.conf.candidate-payments-d_new": {},
+			"nginx\x00-s\x00reload\x00-c\x00/etc/nginx/generated/nginx.conf":                {},
+		},
+		inspect:   docker.Container{ID: old.ContainerID, Identity: old.Identity, Running: true},
+		workerSeq: []string{"10:123"},
+	}
+	controller, err := New(engine, Options{
+		HostConfigDir: root, ContainerConfigDir: "/etc/nginx/generated", NginxContainer: "nginx",
+		TrafficURL: "http://127.0.0.1:1/api/ping", DrainTimeout: 5 * time.Millisecond, PollInterval: time.Millisecond,
+		HTTPClient: http.DefaultClient,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	change, err := controller.BeginChange(t.Context(), "payments")
+	if err != nil {
+		t.Fatal(err)
+	}
+	candidate, err := change.Prepare(t.Context(), newUpstream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := change.Validate(t.Context(), candidate); err != nil {
+		t.Fatal(err)
+	}
+	if err := change.Activate(t.Context(), candidate); err != nil {
+		t.Fatal(err)
+	}
+	_ = change.Close()
+	result, err := controller.Drain(t.Context(), old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Completed {
+		t.Fatalf("drain unexpectedly completed: %+v", result)
+	}
+	if engine.signalCount != 0 {
+		t.Fatalf("SignalTERM count = %d, want 0", engine.signalCount)
+	}
+}
+
+func TestDrainRejectsOwnershipMismatchAndUnavailableWorkers(t *testing.T) {
+	root := t.TempDir()
+	old := Upstream{Identity: domain.Identity{Service: "payments", DeployID: "d_old", Version: "v1", Slot: domain.Blue}, ContainerID: "old-container", Address: "127.0.0.1:18081"}
+	newUpstream := Upstream{Identity: domain.Identity{Service: "payments", DeployID: "d_new", Version: "v2", Slot: domain.Green}, ContainerID: "new-container", Address: "127.0.0.1:18082"}
+	metrics := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(writer, "http_in_flight_requests 0\n")
+	}))
+	defer metrics.Close()
+	old.Address = strings.TrimPrefix(metrics.URL, "http://")
+	if err := os.WriteFile(filepath.Join(root, "nginx.conf"), renderConfig(map[string]Upstream{"payments": old}), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	engine := &controllerTestEngine{
+		execResults: map[string]docker.ExecResult{
+			"nginx\x00-t\x00-c\x00/etc/nginx/generated/nginx.conf.candidate-payments-d_new": {},
+			"nginx\x00-s\x00reload\x00-c\x00/etc/nginx/generated/nginx.conf":                {},
+		},
+		inspect: docker.Container{ID: old.ContainerID, Identity: domain.Identity{Service: "payments", DeployID: "other", Version: "v1", Slot: domain.Blue}, Running: true},
+	}
+	controller := newControllerTest(t, engine, root)
+	change, err := controller.BeginChange(t.Context(), "payments")
+	if err != nil {
+		t.Fatal(err)
+	}
+	candidate, err := change.Prepare(t.Context(), newUpstream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := change.Validate(t.Context(), candidate); err != nil {
+		t.Fatal(err)
+	}
+	if err := change.Activate(t.Context(), candidate); err != nil {
+		t.Fatal(err)
+	}
+	_ = change.Close()
+	if _, err := controller.Drain(t.Context(), old); err == nil {
+		t.Fatal("Drain accepted ownership mismatch")
+	}
+
+	engine.inspect = docker.Container{ID: old.ContainerID, Identity: old.Identity, Running: true}
+	engine.workerSeq = []string{""}
+	if _, err := controller.Drain(t.Context(), old); err == nil {
+		t.Fatal("Drain accepted unavailable worker generation")
+	}
+	if engine.signalCount != 0 {
+		t.Fatalf("SignalTERM count = %d, want 0", engine.signalCount)
 	}
 }

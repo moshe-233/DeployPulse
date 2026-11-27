@@ -1,7 +1,11 @@
 package rollback
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"github.com/moshe-233/DeployPulse/internal/domain"
 	"testing"
 	"time"
@@ -78,9 +82,82 @@ func TestPolicyOpensWithoutStableAndPostObservationDoesNotRollback(t *testing.T)
 		t.Fatalf("terminal decision=%+v", got)
 	}
 }
+
+func TestPolicyUsesPostObservationDedupForTerminalDeployment(t *testing.T) {
+	in := baseInput()
+	in.Deployment.State = domain.Succeeded
+	got, err := NewPolicy().Evaluate(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.DedupKey != PostObservationKey(in) {
+		t.Fatalf("dedup key = %q, want %q", got.DedupKey, PostObservationKey(in))
+	}
+	if got.CountFailure || got.CreateRollback {
+		t.Fatalf("terminal decision = %+v", got)
+	}
+}
+
+func TestPolicyIgnoresResolvedAndPreSwitchTerminalEvents(t *testing.T) {
+	in := baseInput()
+	in.Deployment.State = domain.Succeeded
+	in.Event.Firing = false
+	got, err := NewPolicy().Evaluate(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Disposition != domain.Ignored {
+		t.Fatalf("resolved terminal decision = %+v", got)
+	}
+
+	in = baseInput()
+	in.Deployment.State = domain.Failed
+	in.Event.StartsAt = in.Deployment.SwitchedAt.Add(-time.Second)
+	got, err = NewPolicy().Evaluate(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Disposition != domain.Ignored {
+		t.Fatalf("pre-switch terminal decision = %+v", got)
+	}
+
+	in = baseInput()
+	in.Deployment.State = domain.Failed
+	in.Deployment.SwitchedAt = nil
+	got, err = NewPolicy().Evaluate(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Disposition != domain.Ignored {
+		t.Fatalf("pre-switch failed deployment decision = %+v", got)
+	}
+}
 func TestPolicyRejectsInvalidInput(t *testing.T) {
 	in := baseInput()
 	in.Event.Source = domain.Source("bad")
+	if _, err := NewPolicy().Evaluate(in); !errors.Is(err, domain.ErrInvalidInput) {
+		t.Fatalf("err=%v", err)
+	}
+}
+
+func TestPostObservationKeyUsesUTCJSONArrayEncoding(t *testing.T) {
+	in := baseInput()
+	in.Event.StartsAt = time.Date(2026, 1, 1, 8, 0, 0, 123, time.FixedZone("CST", 8*60*60))
+	raw, err := json.Marshal([]any{in.Event.Source, in.Event.ProviderKey, in.Event.StartsAt.UTC().Format(time.RFC3339Nano)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(raw)
+	want := fmt.Sprintf("incident:v1:demo:d1:v2:green:post:%s", hex.EncodeToString(sum[:]))
+	if got := PostObservationKey(in); got != want {
+		t.Fatalf("key = %q, want %q", got, want)
+	}
+}
+
+func TestPolicyRejectsColonInDedupIdentifiers(t *testing.T) {
+	in := baseInput()
+	in.Deployment.Service = "demo:bad"
+	in.Event.Identity.Service = in.Deployment.Service
 	if _, err := NewPolicy().Evaluate(in); !errors.Is(err, domain.ErrInvalidInput) {
 		t.Fatalf("err=%v", err)
 	}

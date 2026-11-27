@@ -132,7 +132,7 @@ func (c *controller) ObserveTraffic(ctx context.Context, service string) (Traffi
 		if err != nil {
 			return Traffic{}, err
 		}
-		req.URL.Path = "/healthz"
+		req.URL.Path = "/api/ping"
 		req.URL.RawPath = ""
 		req.Host = service
 		req.Close = true
@@ -589,6 +589,13 @@ http {
  include /etc/nginx/deploypulse/proxy.conf;
  access_log /dev/stdout;
  error_log /dev/stderr warn;
+ server {
+  listen 80 default_server;
+  server_name _;
+  location = /readyz { return 200 "ready\n"; }
+  location = /api/ping { default_type application/json; return 503 '{"status":"unconfigured"}'; }
+  location / { default_type text/plain; return 503 "DeployPulse Nginx runtime is unconfigured\n"; }
+ }
 `)
 	for _, service := range slices.Sorted(maps.Keys(routes)) {
 		u := routes[service]

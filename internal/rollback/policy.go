@@ -4,10 +4,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"github.com/moshe-233/DeployPulse/internal/domain"
 	"time"
+
+	"github.com/moshe-233/DeployPulse/internal/domain"
 )
 
 type policy struct{}
@@ -17,13 +17,21 @@ func (policy) Evaluate(in Input) (Decision, error) {
 	if in.Deployment.ID == "" || in.Deployment.Service == "" || in.Event.Identity.Service != in.Deployment.Service || in.Event.Identity.DeployID != in.Deployment.ID || in.Event.Identity.Version != in.Deployment.Artifact.Version || in.Event.Identity.Slot != in.Deployment.TargetSlot {
 		return Decision{}, fmt.Errorf("%w: event identity mismatch", domain.ErrInvalidInput)
 	}
+	for _, value := range []string{in.Deployment.Service, in.Deployment.ID, in.Deployment.Artifact.Version, string(in.Deployment.TargetSlot)} {
+		if value == "" || containsColon(value) {
+			return Decision{}, fmt.Errorf("%w: dedup identifier contains colon", domain.ErrInvalidInput)
+		}
+	}
 	if in.Event.Source != domain.Alertmanager && in.Event.Source != domain.DockerOOM && in.Event.Source != domain.DockerDie {
 		return Decision{}, fmt.Errorf("%w: invalid event source", domain.ErrInvalidInput)
 	}
-	key := observationKey(in)
 	if in.Deployment.State == domain.Succeeded || in.Deployment.State == domain.Failed {
-		return Decision{Disposition: domain.Accepted, DedupKey: key, Reason: "terminal_state"}, nil
+		if !in.Event.Firing || in.Deployment.SwitchedAt == nil || in.Event.StartsAt.Before(*in.Deployment.SwitchedAt) {
+			return Decision{Disposition: domain.Ignored, DedupKey: PostObservationKey(in), Reason: "outside_post_observation"}, nil
+		}
+		return Decision{Disposition: domain.Accepted, DedupKey: PostObservationKey(in), Reason: "terminal_state"}, nil
 	}
+	key := observationKey(in)
 	if in.Deployment.State != domain.Observing || !in.Event.Firing {
 		return Decision{Disposition: domain.Ignored, DedupKey: key, Reason: "outside_observation"}, nil
 	}
@@ -46,6 +54,15 @@ func (policy) Evaluate(in Input) (Decision, error) {
 	d.CreateRollback = true
 	return d, nil
 }
+
+func containsColon(value string) bool {
+	for _, character := range value {
+		if character == ':' {
+			return true
+		}
+	}
+	return false
+}
 func observationKey(in Input) string {
 	return fmt.Sprintf("incident:v1:%s:%s:%s:%s:observation", in.Deployment.Service, in.Deployment.ID, in.Deployment.Artifact.Version, in.Deployment.TargetSlot)
 }
@@ -54,5 +71,3 @@ func PostObservationKey(in Input) string {
 	sum := sha256.Sum256(raw)
 	return fmt.Sprintf("incident:v1:%s:%s:%s:%s:post:%s", in.Deployment.Service, in.Deployment.ID, in.Deployment.Artifact.Version, in.Deployment.TargetSlot, hex.EncodeToString(sum[:]))
 }
-
-var _ = errors.Is
