@@ -54,6 +54,7 @@ type coordinator struct {
 	root    context.Context
 	mu      sync.Mutex
 	queues  map[string]*sync.Mutex
+	work    sync.WaitGroup
 }
 
 func NewCoordinator(options Options) (Coordinator, error) {
@@ -111,6 +112,19 @@ func (c *coordinator) Submit(ctx context.Context, intent domain.Intent) (domain.
 	if intent.Service == "" || intent.Version == "" {
 		return domain.Deployment{}, "", fmt.Errorf("%w: service and version are required", domain.ErrInvalidInput)
 	}
+	if len(c.options.Config.Services) > 0 {
+		service, configErr := c.serviceConfig(intent.Service)
+		if configErr != nil {
+			return domain.Deployment{}, "", configErr
+		}
+		faultMode := intent.FaultMode
+		if faultMode == "" {
+			faultMode = "none"
+		}
+		if !contains(service.FaultModes, faultMode) {
+			return domain.Deployment{}, "", fmt.Errorf("%w: fault mode %q is not enabled for service %q", domain.ErrInvalidInput, faultMode, intent.Service)
+		}
+	}
 	status, err := c.options.Store.Status(ctx, intent.Service)
 	if err != nil {
 		return domain.Deployment{}, "", err
@@ -136,22 +150,22 @@ func (c *coordinator) Submit(ctx context.Context, intent domain.Intent) (domain.
 	}
 	managed, err := c.options.Docker.ListManaged(c.root, intent.Service)
 	if err != nil {
-		failureErr := c.fail(c.root, admitted, domain.Pending, "list_managed_failed", false)
+		failureErr := c.failAdmission(c.root, admitted, "list_managed_failed")
 		return admitted, disposition, errors.Join(err, failureErr)
 	}
 	for _, existing := range managed {
 		if existing.Identity.Slot == target {
 			conflictErr := fmt.Errorf("%w: target slot %s is occupied", domain.ErrConflict, target)
-			failureErr := c.fail(c.root, admitted, domain.Pending, "target_slot_occupied", false)
+			failureErr := c.failAdmission(c.root, admitted, "target_slot_occupied")
 			return admitted, disposition, errors.Join(conflictErr, failureErr)
 		}
 	}
-	go func() {
+	c.startBackground(func() {
 		queue := c.serviceQueue(admitted.Service)
 		queue.Lock()
 		defer queue.Unlock()
 		_ = c.execute(c.root, admitted)
-	}()
+	})
 	return admitted, disposition, nil
 }
 
@@ -199,6 +213,18 @@ func (c *coordinator) Incident(ctx context.Context, id string) (domain.Incident,
 	return c.options.Store.Incident(ctx, id)
 }
 
+func (c *coordinator) Wait() {
+	c.work.Wait()
+}
+
+func (c *coordinator) startBackground(work func()) {
+	c.work.Add(1)
+	go func() {
+		defer c.work.Done()
+		work()
+	}()
+}
+
 func (c *coordinator) execute(ctx context.Context, deployment domain.Deployment) error {
 	now := c.options.Now()
 	if err := c.options.Store.Advance(ctx, store.Transition{DeployID: deployment.ID, From: domain.Pending, To: domain.Building, Now: now}); err != nil {
@@ -216,13 +242,7 @@ func (c *coordinator) execute(ctx context.Context, deployment domain.Deployment)
 		}
 	} else {
 		var reader io.Reader
-		if c.options.BuildContext != nil {
-			reader, err = c.options.BuildContext(service)
-		} else if deployment.Trigger == domain.Webhook {
-			reader, err = archiveVerifiedContext(ctx, service, deployment)
-		} else {
-			reader, err = archiveContext(service.ContextDir)
-		}
+		reader, err = c.buildContext(ctx, service, deployment)
 		if err == nil {
 			artifact, err = c.options.Docker.Build(ctx, docker.BuildSpec{Context: reader, Dockerfile: service.Dockerfile, Tag: imageTag(service, deployment), Labels: map[string]string{"deploypulse.service": deployment.Service, "deploypulse.deploy_id": deployment.ID, "deploypulse.version": deployment.Artifact.Version, "deploypulse.slot": string(deployment.TargetSlot)}})
 		}
@@ -383,7 +403,7 @@ func (c *coordinator) execute(ctx context.Context, deployment domain.Deployment)
 }
 
 func (c *coordinator) scheduleObservation(service, deploymentID string, deadline time.Time) {
-	go func() {
+	c.startBackground(func() {
 		delay := observationDelay(c.options.Now(), deadline)
 		timer := time.NewTimer(delay)
 		defer timer.Stop()
@@ -403,7 +423,17 @@ func (c *coordinator) scheduleObservation(service, deploymentID string, deadline
 			Transition:       store.Transition{DeployID: deploymentID, From: domain.Observing, To: domain.Succeeded, Now: c.options.Now()},
 			FailureThreshold: c.options.FailureLimit,
 		})
-	}()
+	})
+}
+
+func (c *coordinator) buildContext(ctx context.Context, service config.Service, deployment domain.Deployment) (io.Reader, error) {
+	if deployment.Trigger == domain.Webhook {
+		return archiveVerifiedContext(ctx, service, deployment)
+	}
+	if c.options.BuildContext != nil {
+		return c.options.BuildContext(service)
+	}
+	return archiveContext(service.ContextDir)
 }
 
 func observationDelay(now, deadline time.Time) time.Duration {
@@ -415,6 +445,21 @@ func observationDelay(now, deadline time.Time) time.Duration {
 
 func (c *coordinator) fail(ctx context.Context, deployment domain.Deployment, from domain.State, reason string, force bool) error {
 	return c.options.Store.Fail(ctx, store.Failure{Transition: store.Transition{DeployID: deployment.ID, From: from, To: domain.Failed, Now: c.options.Now()}, Reason: reason, FailureThreshold: c.options.FailureLimit, ForceOpen: force || deployment.Trigger == domain.AutoRollback})
+}
+
+func (c *coordinator) failAdmission(ctx context.Context, deployment domain.Deployment, reason string) error {
+	var failures []error
+	for attempt := 0; attempt < 3; attempt++ {
+		if err := c.fail(ctx, deployment, domain.Pending, reason, false); err == nil {
+			return nil
+		} else {
+			failures = append(failures, err)
+		}
+		if err := ctx.Err(); err != nil {
+			break
+		}
+	}
+	return errors.Join(failures...)
 }
 
 func (c *coordinator) probe(ctx context.Context, address string, service config.Service) error {

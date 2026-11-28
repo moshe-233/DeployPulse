@@ -52,7 +52,7 @@ func archiveVerifiedContext(ctx context.Context, service config.Service, deploym
 		return nil, fmt.Errorf("%w: checkout worktree is dirty", domain.ErrConflict)
 	}
 
-	archive, err := gitOutputBytes(ctx, service.ContextDir, "archive", "--format=tar", "--worktree-attributes", deployment.Artifact.Version)
+	archive, err := gitOutputBytes(ctx, service.ContextDir, "archive", "--format=tar", deployment.Artifact.Version)
 	if err != nil {
 		return nil, fmt.Errorf("%w: create verified source archive: %v", domain.ErrConflict, err)
 	}

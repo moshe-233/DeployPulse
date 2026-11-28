@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -165,6 +166,166 @@ func TestSubmitChecksTargetSlotAfterDurableAdmission(t *testing.T) {
 	}
 }
 
+func TestSubmitRetriesAdmissionFailureCleanup(t *testing.T) {
+	now := time.Date(2026, 11, 28, 0, 0, 0, 0, time.UTC)
+	storeFake := &submitStoreFake{
+		status: domain.ServiceStatus{
+			Service: domain.Service{Name: "demo", ActiveSlot: pointer(domain.Blue)},
+		},
+		admitted: domain.Deployment{
+			ID: "d_11111111111111111111111111111111", Service: "demo",
+			Trigger: domain.CLI, Artifact: domain.Artifact{Version: "v1.2.3"},
+			TargetSlot: domain.Green, State: domain.Pending,
+		},
+		failuresBeforeSuccess: 1,
+	}
+	dockerFake := &submitDockerFake{managed: []docker.Container{{
+		Identity: domain.Identity{Service: "demo", Slot: domain.Green},
+	}}}
+	coordinatorValue, err := NewCoordinator(Options{
+		Store: storeFake, Docker: dockerFake,
+		Nginx: &submitNginxFake{}, Sampler: &submitSamplerFake{},
+		Targets: &submitTargetsFake{}, Reports: &submitReportsFake{},
+		Now: func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, _, err = coordinatorValue.Submit(context.Background(), domain.Intent{Service: "demo", Version: "v1.2.3", Trigger: domain.CLI})
+	if !errors.Is(err, domain.ErrConflict) {
+		t.Fatalf("Submit error = %v, want target-slot conflict", err)
+	}
+	if storeFake.failCalls != 2 {
+		t.Fatalf("cleanup attempts = %d, want 2", storeFake.failCalls)
+	}
+}
+
+func TestSubmitRejectsFaultModeOutsideServiceWhitelistBeforeAdmission(t *testing.T) {
+	storeFake := &submitStoreFake{
+		status: domain.ServiceStatus{
+			Service: domain.Service{Name: "demo"},
+		},
+	}
+	coordinatorValue, err := NewCoordinator(Options{
+		Store: storeFake, Docker: &submitDockerFake{},
+		Nginx: &submitNginxFake{}, Sampler: &submitSamplerFake{},
+		Targets: &submitTargetsFake{}, Reports: &submitReportsFake{},
+		Config: config.Config{Services: []config.Service{{
+			Name: "demo", FaultModes: []string{"none"},
+		}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, _, err = coordinatorValue.Submit(context.Background(), domain.Intent{
+		Service: "demo", Version: "v1.2.3", Trigger: domain.CLI, FaultMode: "oom",
+	})
+	if !errors.Is(err, domain.ErrInvalidInput) {
+		t.Fatalf("Submit error = %v, want invalid input", err)
+	}
+	if storeFake.admitCalled {
+		t.Fatal("Submit admitted a fault mode outside the service whitelist")
+	}
+}
+
+func TestSubmitTargetConflictFailsAdmissionAndReleasesSQLiteLock(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 11, 28, 0, 0, 0, 0, time.UTC)
+	db, err := store.Open(ctx, store.OpenOptions{
+		Path:        filepath.Join(t.TempDir(), "deploypulse.sqlite"),
+		BusyTimeout: 5 * time.Second, MaxReadConnections: 1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := db.RegisterServices(ctx, []string{"demo"}, now); err != nil {
+		t.Fatal(err)
+	}
+	seed, disposition, err := db.Admit(ctx, store.Admission{
+		Deployment: domain.Deployment{
+			ID: "seed", Service: "demo", Trigger: domain.CLI,
+			Artifact: domain.Artifact{Version: "v1"}, TargetSlot: domain.Blue,
+		},
+		InstanceID: "seed-instance", PID: 123, Now: now, LockExpiresAt: now.Add(time.Minute),
+	})
+	if err != nil || disposition != domain.Accepted {
+		t.Fatalf("seed admission = %+v, %s, %v", seed, disposition, err)
+	}
+	if err := db.Advance(ctx, store.Transition{
+		DeployID: seed.ID, From: domain.Pending, To: domain.Building, Now: now.Add(time.Second),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Ready(ctx, store.BuildResult{
+		Transition: store.Transition{DeployID: seed.ID, From: domain.Building, To: domain.Prechecking, Now: now.Add(2 * time.Second)},
+		Artifact: domain.Artifact{
+			Version: "v1", ImageTag: "demo:v1", ImageSHA256: "sha256:" + strings.Repeat("a", 64),
+		},
+		ContainerID: "seed-container",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Advance(ctx, store.Transition{
+		DeployID: seed.ID, From: domain.Prechecking, To: domain.Switching, Now: now.Add(3 * time.Second),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.EnterObservation(ctx, store.Switched{
+		Transition:  store.Transition{DeployID: seed.ID, From: domain.Switching, To: domain.Observing, Now: now.Add(4 * time.Second)},
+		ContainerID: "seed-container", SwitchedAt: now.Add(4 * time.Second),
+		ObservationDeadline: now.Add(time.Minute),
+	}, "seed-instance", 123); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Complete(ctx, store.Completion{
+		Transition:       store.Transition{DeployID: seed.ID, From: domain.Observing, To: domain.Succeeded, Now: now.Add(2 * time.Minute)},
+		FailureThreshold: 3,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	coordinatorValue, err := NewCoordinator(Options{
+		Store: db, Docker: &submitDockerFake{managed: []docker.Container{{
+			Identity: domain.Identity{Service: "demo", Slot: domain.Green},
+		}}},
+		Nginx: &submitNginxFake{}, Sampler: &submitSamplerFake{},
+		Targets: &submitTargetsFake{}, Reports: &submitReportsFake{},
+		Config: config.Config{Services: []config.Service{{Name: "demo", FaultModes: []string{"none"}}}},
+		Now:    func() time.Time { return now }, InstanceID: "test-instance", PID: 123,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, _, err = coordinatorValue.Submit(ctx, domain.Intent{Service: "demo", Version: "v1.2.3", Trigger: domain.CLI})
+	if !errors.Is(err, domain.ErrConflict) {
+		t.Fatalf("Submit error = %v, want target-slot conflict", err)
+	}
+	history, err := db.History(ctx, domain.HistoryQuery{Service: "demo", Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var failed *domain.Deployment
+	for index := range history.Items {
+		if history.Items[index].Artifact.Version == "v1.2.3" {
+			failed = &history.Items[index]
+			break
+		}
+	}
+	if failed == nil || failed.State != domain.Failed || failed.ErrorReason != "target_slot_occupied" {
+		t.Fatalf("history = %+v, want failed target-slot admission", history.Items)
+	}
+	status, err := db.Status(ctx, "demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status.Lock != nil {
+		t.Fatalf("status lock = %+v, want released lock", status.Lock)
+	}
+}
+
 func TestContainerEnvironmentCarriesDurableFaultMode(t *testing.T) {
 	environment := containerEnvironment(domain.Deployment{
 		Service: "demo", FaultMode: "oom", Artifact: domain.Artifact{Version: "v1.2.3"}, TargetSlot: domain.Green,
@@ -178,13 +339,43 @@ func TestContainerEnvironmentCarriesDurableFaultMode(t *testing.T) {
 	}
 }
 
+func TestCoordinatorWaitWaitsForBackgroundWork(t *testing.T) {
+	coordinator := &coordinator{}
+	started := make(chan struct{})
+	release := make(chan struct{})
+	coordinator.startBackground(func() {
+		close(started)
+		<-release
+	})
+	<-started
+
+	waiting := make(chan struct{})
+	go func() {
+		coordinator.Wait()
+		close(waiting)
+	}()
+	select {
+	case <-waiting:
+		t.Fatal("Wait returned before coordinator work stopped")
+	case <-time.After(10 * time.Millisecond):
+	}
+	close(release)
+	select {
+	case <-waiting:
+	case <-time.After(time.Second):
+		t.Fatal("Wait did not return after coordinator work stopped")
+	}
+}
+
 type submitStoreFake struct {
 	store.Repository
-	status       domain.ServiceStatus
-	admitted     domain.Deployment
-	admitCalled  bool
-	failCalled   bool
-	failedReason string
+	status                domain.ServiceStatus
+	admitted              domain.Deployment
+	admitCalled           bool
+	failCalled            bool
+	failCalls             int
+	failedReason          string
+	failuresBeforeSuccess int
 }
 
 func (f *submitStoreFake) Status(context.Context, string) (domain.ServiceStatus, error) {
@@ -198,7 +389,12 @@ func (f *submitStoreFake) Admit(context.Context, store.Admission) (domain.Deploy
 
 func (f *submitStoreFake) Fail(_ context.Context, failure store.Failure) error {
 	f.failCalled = true
+	f.failCalls++
 	f.failedReason = failure.Reason
+	if f.failuresBeforeSuccess > 0 {
+		f.failuresBeforeSuccess--
+		return errors.New("transient cleanup failure")
+	}
 	return nil
 }
 
