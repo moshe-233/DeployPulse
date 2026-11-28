@@ -64,8 +64,8 @@ func TestMigrationCreatesFrozenSchema(t *testing.T) {
 	if err := db.writeDB.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
 		t.Fatal(err)
 	}
-	if version != 1 {
-		t.Fatalf("PRAGMA user_version = %d, want 1", version)
+	if version != 2 {
+		t.Fatalf("PRAGMA user_version = %d, want 2", version)
 	}
 
 	assertNames(t, db.writeDB, "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name", []string{
@@ -158,6 +158,57 @@ func TestOpenRejectsInvalidOptionsAndCanceledStartup(t *testing.T) {
 	}
 }
 
+func TestOpenMigratesSchemaVersionOne(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "legacy.db")
+	legacyMigration := initialMigration
+	seed, err := sql.Open(sqliteDriverName, sqliteDSN(OpenOptions{
+		Path: path, BusyTimeout: 5 * time.Second, MaxReadConnections: 1,
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := seed.Exec(legacyMigration); err != nil {
+		_ = seed.Close()
+		t.Fatal(err)
+	}
+	if err := seed.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	db, err := Open(context.Background(), OpenOptions{
+		Path: path, BusyTimeout: 5 * time.Second, MaxReadConnections: 1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	var version int
+	if err := db.readDB.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	if version != 2 {
+		t.Fatalf("migrated schema version = %d, want 2", version)
+	}
+	if _, err := db.writeDB.Exec(`INSERT INTO services (name, updated_at) VALUES ('app', 1)`); err != nil {
+		t.Fatal(err)
+	}
+	var sourceRepository, sourceRef, faultMode string
+	if _, err := db.writeDB.Exec(`
+		INSERT INTO deployments (id, service_name, trigger_type, version, target_slot, status, created_at, updated_at)
+		VALUES ('legacy', 'app', 'cli', 'v1', 'blue', 'PENDING', 1, 1)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.readDB.QueryRow(`
+		SELECT source_repository, source_ref, fault_mode FROM deployments WHERE id = 'legacy'`,
+	).Scan(&sourceRepository, &sourceRef, &faultMode); err != nil {
+		t.Fatal(err)
+	}
+	if sourceRepository != "" || sourceRef != "" || faultMode != "none" {
+		t.Fatalf("migration defaults = %q, %q, %q", sourceRepository, sourceRef, faultMode)
+	}
+}
+
 func TestOpenRejectsUnsupportedSchemaVersion(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "unsupported.db")
 	seed, err := sql.Open(sqliteDriverName, sqliteDSN(OpenOptions{
@@ -168,7 +219,7 @@ func TestOpenRejectsUnsupportedSchemaVersion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := seed.Exec("PRAGMA user_version=2"); err != nil {
+	if _, err := seed.Exec("PRAGMA user_version=3"); err != nil {
 		_ = seed.Close()
 		t.Fatal(err)
 	}
@@ -180,7 +231,7 @@ func TestOpenRejectsUnsupportedSchemaVersion(t *testing.T) {
 		Path:               path,
 		BusyTimeout:        5 * time.Second,
 		MaxReadConnections: 1,
-	}); err == nil || !strings.Contains(err.Error(), "unsupported SQLite schema version 2") {
+	}); err == nil || !strings.Contains(err.Error(), "unsupported SQLite schema version 3") {
 		t.Fatalf("Open unsupported schema version error = %v", err)
 	}
 }

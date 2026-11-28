@@ -331,7 +331,7 @@ func TestAdmitConcurrentCallersHaveOneWinner(t *testing.T) {
 			defer group.Done()
 			_, disposition, err := db.Admit(t.Context(), Admission{
 				Deployment: domain.Deployment{
-					ID:         "admit-" + string(rune('a'+number)),
+					ID:         "admit-" + strings.Repeat(string(rune('a'+number)), 1),
 					Service:    "app",
 					Trigger:    domain.CLI,
 					Artifact:   domain.Artifact{Version: "v1"},
@@ -377,6 +377,47 @@ func TestAdmitConcurrentCallersHaveOneWinner(t *testing.T) {
 	}
 	if deployments != 1 || locks != 1 || failed != 0 {
 		t.Fatalf("admission rows = deployments %d, locks %d, failed %d, want 1, 1, 0", deployments, locks, failed)
+	}
+}
+
+func TestAdmitPersistsFaultModeAndDefaultsLegacyEmptyValue(t *testing.T) {
+	db, ctx, now := newTransactionTestDB(t)
+
+	accepted, disposition, err := db.Admit(ctx, Admission{
+		Deployment: domain.Deployment{
+			ID: "fault-mode", Service: "app", Trigger: domain.CLI,
+			FaultMode: "oom", Artifact: domain.Artifact{Version: "v1"},
+			TargetSlot: domain.Blue, State: domain.Pending,
+		},
+		InstanceID: "instance", PID: 99, Now: now, LockExpiresAt: now.Add(time.Minute),
+	})
+	if err != nil || disposition != domain.Accepted || accepted.FaultMode != "oom" {
+		t.Fatalf("admission = %+v, %s, %v", accepted, disposition, err)
+	}
+	stored, err := db.Deployment(ctx, accepted.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.FaultMode != "oom" {
+		t.Fatalf("stored fault mode = %q, want oom", stored.FaultMode)
+	}
+
+	if err := db.Fail(ctx, Failure{
+		Transition: Transition{DeployID: accepted.ID, From: domain.Pending, To: domain.Failed, Now: now.Add(time.Second)},
+		Reason:     "test_cleanup", FailureThreshold: 3,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	legacy, disposition, err := db.Admit(ctx, Admission{
+		Deployment: domain.Deployment{
+			ID: "fault-mode-default", Service: "app", Trigger: domain.CLI,
+			Artifact:   domain.Artifact{Version: "v2"},
+			TargetSlot: domain.Blue, State: domain.Pending,
+		},
+		InstanceID: "instance", PID: 99, Now: now.Add(2 * time.Second), LockExpiresAt: now.Add(time.Minute),
+	})
+	if err != nil || disposition != domain.Accepted || legacy.FaultMode != "none" {
+		t.Fatalf("legacy admission = %+v, %s, %v", legacy, disposition, err)
 	}
 }
 
@@ -745,6 +786,27 @@ func TestCommitFaultDeduplicatesIncidentAndRollback(t *testing.T) {
 	}
 	if incidentRead != incident {
 		t.Fatalf("incident read = %+v, want %+v", incidentRead, incident)
+	}
+}
+
+func TestLatestIncidentUsesDatabaseOrder(t *testing.T) {
+	db, ctx, now := newTransactionTestDB(t)
+	seedTransactionDeployment(t, db, "deployment", "app", domain.Failed, now)
+	execTransactionFixture(t, db, `
+		INSERT INTO incident_reports (id, service_name, deploy_id, trigger_source, summary, report_path, dedup_key, created_at)
+		VALUES
+			('older', 'app', 'deployment', 'alertmanager', 'older', 'reports/older', 'older-key', ?),
+			('newer', 'app', 'deployment', 'docker_die', 'newer', 'reports/newer', 'newer-key', ?)`,
+		now.UnixMilli(), now.Add(time.Second).UnixMilli())
+
+	incident, err := db.LatestIncident(ctx, "deployment")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if incident.ID != "newer" || incident.ReportBasePath != "reports/newer" ||
+		incident.Identity.DeployID != "deployment" || incident.Identity.Version != "v1" ||
+		incident.Identity.Slot != domain.Blue {
+		t.Fatalf("latest incident = %+v", incident)
 	}
 }
 
@@ -1125,6 +1187,18 @@ func admissionFor(id string, trigger domain.Trigger, version string, now time.Ti
 	return Admission{
 		Deployment: domain.Deployment{
 			ID: id, Service: "app", Trigger: trigger,
+			SourceRepository: func() string {
+				if trigger == domain.Webhook {
+					return "example/repo"
+				}
+				return ""
+			}(),
+			SourceRef: func() string {
+				if trigger == domain.Webhook {
+					return "refs/heads/main"
+				}
+				return ""
+			}(),
 			Artifact: domain.Artifact{Version: version}, TargetSlot: domain.Blue, State: domain.Pending,
 		},
 		InstanceID: "instance", PID: 99, Now: now, LockExpiresAt: now.Add(time.Minute),

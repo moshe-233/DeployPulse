@@ -10,8 +10,11 @@ import (
 	"time"
 
 	"github.com/moshe-233/DeployPulse/internal/config"
+	"github.com/moshe-233/DeployPulse/internal/docker"
 	"github.com/moshe-233/DeployPulse/internal/domain"
+	"github.com/moshe-233/DeployPulse/internal/nginx"
 	"github.com/moshe-233/DeployPulse/internal/observability"
+	"github.com/moshe-233/DeployPulse/internal/store"
 )
 
 func TestTransitionGuardUsesOnlyTenLifecycleEdges(t *testing.T) {
@@ -124,3 +127,91 @@ func TestCurrentCgroupEvidenceUsesLatestFrozenFrame(t *testing.T) {
 func availableReading[T any](value T) observability.Reading[T] {
 	return observability.Reading[T]{Status: "available", Value: &value}
 }
+
+func TestSubmitChecksTargetSlotAfterDurableAdmission(t *testing.T) {
+	now := time.Date(2026, 11, 28, 0, 0, 0, 0, time.UTC)
+	storeFake := &submitStoreFake{
+		status: domain.ServiceStatus{
+			Service: domain.Service{Name: "demo", ActiveSlot: pointer(domain.Blue)},
+		},
+		admitted: domain.Deployment{
+			ID: "d_11111111111111111111111111111111", Service: "demo",
+			Trigger: domain.CLI, Artifact: domain.Artifact{Version: "v1.2.3"},
+			TargetSlot: domain.Green, State: domain.Pending,
+		},
+	}
+	dockerFake := &submitDockerFake{managed: []docker.Container{{
+		Identity: domain.Identity{Service: "demo", Slot: domain.Green},
+	}}}
+	coordinatorValue, err := NewCoordinator(Options{
+		Store: storeFake, Docker: dockerFake,
+		Nginx: &submitNginxFake{}, Sampler: &submitSamplerFake{},
+		Targets: &submitTargetsFake{}, Reports: &submitReportsFake{},
+		Now: func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, _, err = coordinatorValue.Submit(context.Background(), domain.Intent{Service: "demo", Version: "v1.2.3", Trigger: domain.CLI})
+	if !errors.Is(err, domain.ErrConflict) {
+		t.Fatalf("Submit error = %v, want target-slot conflict", err)
+	}
+	if !storeFake.admitCalled {
+		t.Fatal("Submit checked Docker before durable admission")
+	}
+	if !storeFake.failCalled || storeFake.failedReason != "target_slot_occupied" {
+		t.Fatalf("failed admission = %v %q, want target_slot_occupied", storeFake.failCalled, storeFake.failedReason)
+	}
+}
+
+func TestContainerEnvironmentCarriesDurableFaultMode(t *testing.T) {
+	environment := containerEnvironment(domain.Deployment{
+		Service: "demo", FaultMode: "oom", Artifact: domain.Artifact{Version: "v1.2.3"}, TargetSlot: domain.Green,
+	}, "")
+	if environment["FAULT_MODE"] != "oom" {
+		t.Fatalf("FAULT_MODE = %q, want oom", environment["FAULT_MODE"])
+	}
+	if environment["DEPLOYPULSE_SERVICE"] != "demo" || environment["DEPLOYPULSE_VERSION"] != "v1.2.3" ||
+		environment["DEPLOYPULSE_SLOT"] != "green" {
+		t.Fatalf("environment = %+v", environment)
+	}
+}
+
+type submitStoreFake struct {
+	store.Repository
+	status       domain.ServiceStatus
+	admitted     domain.Deployment
+	admitCalled  bool
+	failCalled   bool
+	failedReason string
+}
+
+func (f *submitStoreFake) Status(context.Context, string) (domain.ServiceStatus, error) {
+	return f.status, nil
+}
+
+func (f *submitStoreFake) Admit(context.Context, store.Admission) (domain.Deployment, domain.Disposition, error) {
+	f.admitCalled = true
+	return f.admitted, domain.Accepted, nil
+}
+
+func (f *submitStoreFake) Fail(_ context.Context, failure store.Failure) error {
+	f.failCalled = true
+	f.failedReason = failure.Reason
+	return nil
+}
+
+type submitDockerFake struct {
+	docker.Engine
+	managed []docker.Container
+}
+
+func (f *submitDockerFake) ListManaged(context.Context, string) ([]docker.Container, error) {
+	return f.managed, nil
+}
+
+type submitNginxFake struct{ nginx.Controller }
+type submitSamplerFake struct{ observability.Sampler }
+type submitTargetsFake struct{ observability.Targets }
+type submitReportsFake struct{ observability.Reports }

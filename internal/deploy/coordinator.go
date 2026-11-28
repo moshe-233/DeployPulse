@@ -27,25 +27,25 @@ import (
 )
 
 type Options struct {
-	Store        store.Repository
-	Docker       docker.Engine
-	Nginx        nginx.Controller
-	Sampler      observability.Sampler
-	Targets      observability.Targets
-	Reports      observability.Reports
-	Policy       rollback.Policy
-	Config       config.Config
-	InstanceID   string
-	PID          int
-	RootContext  context.Context
-	HTTPClient   *http.Client
-	Now          func() time.Time
-	LockTTL      time.Duration
-	Observe      time.Duration
-	Cooldown     time.Duration
-	FailureLimit int64
-	BuildContext func(config.Service) (io.Reader, error)
-	NetworkID    string
+	Store         store.Repository
+	Docker        docker.Engine
+	Nginx         nginx.Controller
+	Sampler       observability.Sampler
+	Targets       observability.Targets
+	Reports       observability.Reports
+	Policy        rollback.Policy
+	Config        config.Config
+	InstanceID    string
+	PID           int
+	RootContext   context.Context
+	HTTPClient    *http.Client
+	Now           func() time.Time
+	LockTTL       time.Duration
+	Observe       time.Duration
+	Cooldown      time.Duration
+	FailureLimit  int64
+	BuildContext  func(config.Service) (io.Reader, error)
+	NetworkID     string
 	WebhookWindow time.Duration
 }
 
@@ -119,25 +119,32 @@ func (c *coordinator) Submit(ctx context.Context, intent domain.Intent) (domain.
 	if status.Service.ActiveSlot != nil && *status.Service.ActiveSlot == domain.Blue {
 		target = domain.Green
 	}
-	managed, err := c.options.Docker.ListManaged(ctx, intent.Service)
-	if err != nil {
-		return domain.Deployment{}, "", err
-	}
-	for _, existing := range managed {
-		if existing.Identity.Slot == target {
-			return domain.Deployment{}, "", fmt.Errorf("%w: target slot %s is occupied", domain.ErrConflict, target)
-		}
-	}
 	id := deploymentID(intent.Service, intent.Version, intent.Trigger, c.options.Now())
 	if intent.Trigger == domain.Webhook && intent.DeliveryID != "" {
 		id = intent.DeliveryID
 	}
 	admitted, disposition, err := c.options.Store.Admit(ctx, store.Admission{
-		Deployment: domain.Deployment{ID: id, Service: intent.Service, Trigger: intent.Trigger, Artifact: domain.Artifact{Version: intent.Version}, TargetSlot: target},
+		Deployment: domain.Deployment{
+			ID: id, Service: intent.Service, Trigger: intent.Trigger, FaultMode: intent.FaultMode,
+			SourceRepository: intent.SourceRepository, SourceRef: intent.SourceRef,
+			Artifact: domain.Artifact{Version: intent.Version}, TargetSlot: target,
+		},
 		InstanceID: c.options.InstanceID, PID: c.options.PID, Now: c.options.Now(), LockExpiresAt: c.options.Now().Add(c.options.LockTTL), WebhookWindow: c.options.WebhookWindow,
 	})
 	if err != nil || disposition != domain.Accepted {
 		return admitted, disposition, err
+	}
+	managed, err := c.options.Docker.ListManaged(c.root, intent.Service)
+	if err != nil {
+		failureErr := c.fail(c.root, admitted, domain.Pending, "list_managed_failed", false)
+		return admitted, disposition, errors.Join(err, failureErr)
+	}
+	for _, existing := range managed {
+		if existing.Identity.Slot == target {
+			conflictErr := fmt.Errorf("%w: target slot %s is occupied", domain.ErrConflict, target)
+			failureErr := c.fail(c.root, admitted, domain.Pending, "target_slot_occupied", false)
+			return admitted, disposition, errors.Join(conflictErr, failureErr)
+		}
 	}
 	go func() {
 		queue := c.serviceQueue(admitted.Service)
@@ -211,6 +218,8 @@ func (c *coordinator) execute(ctx context.Context, deployment domain.Deployment)
 		var reader io.Reader
 		if c.options.BuildContext != nil {
 			reader, err = c.options.BuildContext(service)
+		} else if deployment.Trigger == domain.Webhook {
+			reader, err = archiveVerifiedContext(ctx, service, deployment)
 		} else {
 			reader, err = archiveContext(service.ContextDir)
 		}
@@ -227,6 +236,9 @@ func (c *coordinator) execute(ctx context.Context, deployment domain.Deployment)
 	}
 	if err != nil {
 		reason := "build_failed"
+		if deployment.Trigger == domain.Webhook {
+			reason = "source_verification_failed"
+		}
 		if strings.Contains(err.Error(), "image digest mismatch") {
 			reason = "image_digest_mismatch"
 		}
@@ -245,7 +257,11 @@ func (c *coordinator) execute(ctx context.Context, deployment domain.Deployment)
 			return c.fail(ctx, deployment, domain.Building, "target_slot_occupied", false)
 		}
 	}
-	container, err := c.options.Docker.Create(ctx, docker.ContainerSpec{Identity: identity, ImageSHA256: artifact.ImageSHA256, NetworkID: c.options.NetworkID, MemoryBytes: service.MemoryBytes, MemorySwapBytes: service.MemorySwapBytes, Port: service.ContainerPort, Environment: map[string]string{"DEPLOYPULSE_SERVICE": deployment.Service, "DEPLOYPULSE_VERSION": deployment.Artifact.Version, "DEPLOYPULSE_SLOT": string(deployment.TargetSlot)}})
+	faultMode := deployment.FaultMode
+	if faultMode == "" {
+		faultMode = "none"
+	}
+	container, err := c.options.Docker.Create(ctx, docker.ContainerSpec{Identity: identity, ImageSHA256: artifact.ImageSHA256, NetworkID: c.options.NetworkID, MemoryBytes: service.MemoryBytes, MemorySwapBytes: service.MemorySwapBytes, Port: service.ContainerPort, Environment: containerEnvironment(deployment, faultMode)})
 	if err != nil {
 		return c.fail(ctx, deployment, domain.Building, "container_create_failed", false)
 	}
@@ -751,6 +767,22 @@ func imageTag(service config.Service, deployment domain.Deployment) string {
 	return prefix + ":" + deployment.Artifact.Version
 }
 func pointer[T any](v T) *T { return &v }
+
+func containerEnvironment(deployment domain.Deployment, faultMode string) map[string]string {
+	if faultMode == "" {
+		faultMode = deployment.FaultMode
+	}
+	if faultMode == "" {
+		faultMode = "none"
+	}
+	return map[string]string{
+		"DEPLOYPULSE_SERVICE": deployment.Service,
+		"DEPLOYPULSE_VERSION": deployment.Artifact.Version,
+		"DEPLOYPULSE_SLOT":    string(deployment.TargetSlot),
+		"FAULT_MODE":          faultMode,
+	}
+}
+
 func valueOrEmpty(v *string) string {
 	if v == nil {
 		return ""

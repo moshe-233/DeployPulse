@@ -106,4 +106,5 @@ type Repository interface {
 	// by finished_at,created_at,id. It never returns the current artifact itself.
 	PreviousStable(context.Context, string, string) (domain.Deployment, error)
 	Incident(context.Context, string) (domain.Incident, error)
+	LatestIncident(context.Context, string) (domain.Incident, error)
 }

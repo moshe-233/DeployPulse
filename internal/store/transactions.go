@@ -174,8 +174,9 @@ func (db *DB) Unlock(ctx context.Context, service string, now time.Time) (domain
 const serviceColumns = `name, active_slot, stable_deploy_id, stable_version, stable_image_tag, stable_image_sha256,
 	last_rollback_at, consecutive_failures, circuit_state, circuit_opened_at, updated_at`
 
-const deploymentColumns = `id, service_name, trigger_type, version, image_tag, image_sha256, target_slot,
-	status, error_reason, rollback_of, created_at, updated_at, finished_at, switched_at, observation_deadline, container_id`
+const deploymentColumns = `id, service_name, trigger_type, source_repository, source_ref, fault_mode, version,
+	image_tag, image_sha256, target_slot, status, error_reason, rollback_of, created_at, updated_at, finished_at,
+	switched_at, observation_deadline, container_id`
 
 type rowScanner interface {
 	Scan(...any) error
@@ -239,16 +240,24 @@ func validSlot(slot domain.Slot) bool {
 func scanDeployment(row rowScanner) (domain.Deployment, error) {
 	var deployment domain.Deployment
 	var trigger string
+	var sourceRepository, sourceRef, faultMode string
 	var imageTag, imageDigest, errorReason, rollbackOf, containerID sql.NullString
 	var targetSlot, state string
 	var createdAt, updatedAt int64
 	var finishedAt, switchedAt, observationDeadline sql.NullInt64
-	if err := row.Scan(&deployment.ID, &deployment.Service, &trigger, &deployment.Artifact.Version,
+	if err := row.Scan(&deployment.ID, &deployment.Service, &trigger, &sourceRepository, &sourceRef, &faultMode,
+		&deployment.Artifact.Version,
 		&imageTag, &imageDigest, &targetSlot, &state, &errorReason, &rollbackOf,
 		&createdAt, &updatedAt, &finishedAt, &switchedAt, &observationDeadline, &containerID); err != nil {
 		return domain.Deployment{}, err
 	}
 	deployment.Trigger = domain.Trigger(trigger)
+	deployment.SourceRepository = sourceRepository
+	deployment.SourceRef = sourceRef
+	deployment.FaultMode = faultMode
+	if deployment.FaultMode == "" {
+		deployment.FaultMode = "none"
+	}
 	deployment.TargetSlot = domain.Slot(targetSlot)
 	deployment.State = domain.State(state)
 	deployment.Artifact.ImageTag = imageTag.String
@@ -293,6 +302,9 @@ func (db *DB) Admit(ctx context.Context, admission Admission) (domain.Deployment
 		!validTrigger(input.Trigger) || !validSlot(input.TargetSlot) ||
 		input.State != "" && input.State != domain.Pending || admission.InstanceID == "" || admission.PID <= 0 {
 		return domain.Deployment{}, "", fmt.Errorf("%w: invalid admission fields", domain.ErrInvalidInput)
+	}
+	if input.Trigger == domain.Webhook && (input.SourceRepository == "" || input.SourceRef == "") {
+		return domain.Deployment{}, "", fmt.Errorf("%w: webhook source repository and ref are required", domain.ErrInvalidInput)
 	}
 	if input.Trigger == domain.Webhook && admission.WebhookWindow < 0 {
 		return domain.Deployment{}, "", fmt.Errorf("%w: webhook window must be non-negative", domain.ErrInvalidInput)
@@ -366,11 +378,16 @@ func (db *DB) Admit(ctx context.Context, admission Admission) (domain.Deployment
 
 		admitted = input
 		admitted.State = domain.Pending
+		if admitted.FaultMode == "" {
+			admitted.FaultMode = "none"
+		}
 		admitted.CreatedAt = admission.Now.UTC()
 		admitted.UpdatedAt = admission.Now.UTC()
 		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO deployments (id, service_name, trigger_type, version, target_slot, status, rollback_of, created_at, updated_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, admitted.ID, admitted.Service, admitted.Trigger, admitted.Artifact.Version,
+			INSERT INTO deployments (id, service_name, trigger_type, source_repository, source_ref, fault_mode,
+				version, target_slot, status, rollback_of, created_at, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, admitted.ID, admitted.Service, admitted.Trigger,
+			admitted.SourceRepository, admitted.SourceRef, admitted.FaultMode, admitted.Artifact.Version,
 			admitted.TargetSlot, admitted.State, admitted.RollbackOf, now, now); err != nil {
 			return fmt.Errorf("insert deployment %q: %w", admitted.ID, err)
 		}
@@ -1008,6 +1025,32 @@ func (db *DB) Incident(ctx context.Context, id string) (domain.Incident, error) 
 	var slot domain.Slot
 	if err := db.readDB.QueryRowContext(ctx, "SELECT version, target_slot FROM deployments WHERE id = ?", incident.Identity.DeployID).Scan(&version, &slot); err != nil {
 		return domain.Incident{}, fmt.Errorf("read incident deployment %q: %w", incident.Identity.DeployID, err)
+	}
+	incident.Identity.Version = version
+	incident.Identity.Slot = slot
+	return incident, nil
+}
+
+func (db *DB) LatestIncident(ctx context.Context, deploymentID string) (domain.Incident, error) {
+	if deploymentID == "" {
+		return domain.Incident{}, fmt.Errorf("%w: deployment ID is required", domain.ErrInvalidInput)
+	}
+	incident, err := scanIncident(db.readDB.QueryRowContext(ctx, `
+		SELECT id, service_name, deploy_id, trigger_source, summary, report_path, dedup_key, created_at
+		FROM incident_reports
+		WHERE deploy_id = ?
+		ORDER BY created_at DESC, id DESC
+		LIMIT 1`, deploymentID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return domain.Incident{}, fmt.Errorf("latest incident for deployment %q: %w", deploymentID, domain.ErrNotFound)
+	}
+	if err != nil {
+		return domain.Incident{}, fmt.Errorf("read latest incident for deployment %q: %w", deploymentID, err)
+	}
+	var version string
+	var slot domain.Slot
+	if err := db.readDB.QueryRowContext(ctx, "SELECT version, target_slot FROM deployments WHERE id = ?", incident.Identity.DeployID).Scan(&version, &slot); err != nil {
+		return domain.Incident{}, fmt.Errorf("read latest incident deployment %q: %w", incident.Identity.DeployID, err)
 	}
 	incident.Identity.Version = version
 	incident.Identity.Slot = slot

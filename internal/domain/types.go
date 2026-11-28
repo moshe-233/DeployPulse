@@ -58,6 +58,8 @@ type Artifact struct{ Version, ImageTag, ImageSHA256 string }
 type Deployment struct {
 	ID, Service                                 string
 	Trigger                                     Trigger
+	SourceRepository, SourceRef                 string
+	FaultMode                                   string
 	Artifact                                    Artifact
 	TargetSlot                                  Slot
 	State                                       State
@@ -96,10 +98,11 @@ type Incident struct {
 
 // Intent accepts business identifiers only. Build paths come from config.
 type Intent struct {
-	Service, Version string
-	Trigger          Trigger
-	FaultMode        string
-	DeliveryID       string // GitHub delivery UUID; empty for CLI.
+	Service, Version            string
+	Trigger                     Trigger
+	FaultMode                   string
+	SourceRepository, SourceRef string
+	DeliveryID                  string // GitHub delivery UUID; empty for CLI.
 }
 type HistoryQuery struct {
 	Service  string

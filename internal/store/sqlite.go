@@ -18,6 +18,9 @@ import (
 //go:embed migrations/0001_initial.sql
 var initialMigration string
 
+//go:embed migrations/0002_fault_mode.sql
+var faultModeMigration string
+
 const (
 	sqliteDriverName     = "sqlite"
 	minimumSQLiteVersion = "3.51.3"
@@ -122,7 +125,14 @@ func (db *DB) start(ctx context.Context) error {
 		if _, err := db.writeDB.ExecContext(ctx, initialMigration); err != nil {
 			return fmt.Errorf("apply SQLite migration 0001: %w", err)
 		}
+		if _, err := db.writeDB.ExecContext(ctx, faultModeMigration); err != nil {
+			return fmt.Errorf("apply SQLite migration 0002: %w", err)
+		}
 	case 1:
+		if _, err := db.writeDB.ExecContext(ctx, faultModeMigration); err != nil {
+			return fmt.Errorf("apply SQLite migration 0002: %w", err)
+		}
+	case 2:
 	default:
 		return fmt.Errorf("unsupported SQLite schema version %d", version)
 	}
