@@ -12,6 +12,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -62,7 +63,11 @@ func runDaemon(parent context.Context, options daemonOptions) error {
 	if parent == nil {
 		return errors.New("deploypulsed: parent context is nil")
 	}
-	cfg, err := loadConfig(parent, options.ConfigPath, options.Env)
+	env := options.Env
+	if env == nil {
+		env = environmentMap()
+	}
+	cfg, err := loadConfig(parent, options.ConfigPath, env)
 	if err != nil {
 		return err
 	}
@@ -82,7 +87,7 @@ func runDaemon(parent context.Context, options daemonOptions) error {
 	root, stop := signal.NotifyContext(parent, os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	runtime, err := newRuntime(root, cfg, instanceID)
+	runtime, err := newRuntime(root, cfg, instanceID, env)
 	if err != nil {
 		return err
 	}
@@ -97,37 +102,35 @@ func runDaemon(parent context.Context, options daemonOptions) error {
 
 	management := &http.Server{Addr: cfg.Management.Listen, Handler: runtime.http.ManagementHandler()}
 	webhooks := &http.Server{Addr: cfg.Webhooks.Listen, Handler: runtime.http.WebhookHandler()}
-	serverErrors := make(chan error, 2)
-	go serveHTTP(management, serverErrors)
-	go serveHTTP(webhooks, serverErrors)
-	go func() {
+	serverErrors := make(chan error, 3)
+	background := &backgroundGroup{}
+	background.Go(func() { serveHTTP(management, serverErrors) })
+	background.Go(func() { serveHTTP(webhooks, serverErrors) })
+	background.Go(func() {
 		if err := runEventLoop(root, runtime.engine, runtime.coordinator, 2*time.Second); err != nil && !errors.Is(err, context.Canceled) {
 			serverErrors <- err
 		}
-	}()
+	})
 
+	var runErr error
 	select {
 	case <-root.Done():
 	case err := <-serverErrors:
 		stop()
-		shutdownContext, cancel := context.WithTimeout(context.Background(), durationOr(cfg.Timing.AppShutdownTimeout, 10*time.Second))
-		_ = management.Shutdown(shutdownContext)
-		_ = webhooks.Shutdown(shutdownContext)
-		cancel()
-		if err != nil {
-			return err
-		}
+		runErr = err
 	}
 	shutdownContext, cancel := context.WithTimeout(context.Background(), durationOr(cfg.Timing.AppShutdownTimeout, 10*time.Second))
 	defer cancel()
 	shutdownErrors := []error{management.Shutdown(shutdownContext), webhooks.Shutdown(shutdownContext)}
 	stop()
+	background.Wait()
+	runtime.waitForWork()
 	for _, shutdownErr := range shutdownErrors {
 		if shutdownErr != nil && !errors.Is(shutdownErr, http.ErrServerClosed) {
-			return shutdownErr
+			runErr = errors.Join(runErr, shutdownErr)
 		}
 	}
-	return nil
+	return runErr
 }
 
 type daemonRuntime struct {
@@ -136,9 +139,10 @@ type daemonRuntime struct {
 	coordinator coordinatorPorts
 	http        *api.Server
 	ready       atomic.Bool
+	waitForWork func()
 }
 
-func newRuntime(ctx context.Context, cfg config.Config, instanceID string) (*daemonRuntime, error) {
+func newRuntime(ctx context.Context, cfg config.Config, instanceID string, env map[string]string) (*daemonRuntime, error) {
 	engine, err := docker.New(ctx, cfg.Docker.Host)
 	if err != nil {
 		return nil, err
@@ -196,10 +200,14 @@ func newRuntime(ctx context.Context, cfg config.Config, instanceID string) (*dae
 	if !ok {
 		return nil, errors.New("deploypulsed: coordinator does not expose query ports")
 	}
-	runtime := &daemonRuntime{engine: engine, store: database, coordinator: coordinator}
+	waitForWork := func() {}
+	if waiter, ok := coordinator.(interface{ Wait() }); ok {
+		waitForWork = waiter.Wait
+	}
+	runtime := &daemonRuntime{engine: engine, store: database, coordinator: coordinator, waitForWork: waitForWork}
 	httpServer, err := api.NewHTTP(api.HTTPOptions{
 		Coordinator: coordinator, Queries: coordinator, Services: cfg.Services,
-		Token: lookupEnv(cfg.Management.TokenEnv), GitSecret: lookupEnv(cfg.Webhooks.GitSecretEnv),
+		Token: lookupEnv(env, cfg.Management.TokenEnv), GitSecret: lookupEnv(env, cfg.Webhooks.GitSecretEnv),
 		AllowedCIDRs: cfg.Webhooks.AllowedCIDRs, MaxBodyBytes: cfg.Webhooks.MaxBodyBytes,
 		DedupWindow:  durationOr(cfg.Webhooks.DedupWindow, 5*time.Minute),
 		ReportLookup: api.NewDurableReportLookup(database, filepath.Dir(cfg.Storage.Path)),
@@ -254,11 +262,27 @@ func environmentMap() map[string]string {
 	return result
 }
 
-func lookupEnv(name string) string {
+func lookupEnv(env map[string]string, name string) string {
 	if name == "" {
 		return ""
 	}
-	return os.Getenv(name)
+	return env[name]
+}
+
+type backgroundGroup struct {
+	waitGroup sync.WaitGroup
+}
+
+func (group *backgroundGroup) Go(work func()) {
+	group.waitGroup.Add(1)
+	go func() {
+		defer group.waitGroup.Done()
+		work()
+	}()
+}
+
+func (group *backgroundGroup) Wait() {
+	group.waitGroup.Wait()
 }
 
 func configuredServiceNames(cfg config.Config) []string {

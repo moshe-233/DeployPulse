@@ -119,6 +119,44 @@ func TestLockFileIsCreatedWithPrivatePermissions(t *testing.T) {
 	}
 }
 
+func TestBackgroundGroupWaitsForWorkers(t *testing.T) {
+	var group backgroundGroup
+	started := make(chan struct{})
+	release := make(chan struct{})
+	group.Go(func() {
+		close(started)
+		<-release
+	})
+	<-started
+
+	waiting := make(chan struct{})
+	go func() {
+		group.Wait()
+		close(waiting)
+	}()
+	select {
+	case <-waiting:
+		t.Fatal("Wait returned before worker stopped")
+	case <-time.After(10 * time.Millisecond):
+	}
+	close(release)
+	select {
+	case <-waiting:
+	case <-time.After(time.Second):
+		t.Fatal("Wait did not return after worker stopped")
+	}
+}
+
+func TestLookupEnvUsesInjectedEnvironment(t *testing.T) {
+	env := map[string]string{"DEPLOYPULSE_TOKEN": "injected"}
+	if got := lookupEnv(env, "DEPLOYPULSE_TOKEN"); got != "injected" {
+		t.Fatalf("lookupEnv = %q, want injected", got)
+	}
+	if got := lookupEnv(env, "MISSING"); got != "" {
+		t.Fatalf("lookupEnv missing = %q, want empty", got)
+	}
+}
+
 type eventCoordinatorFake struct {
 	err error
 }

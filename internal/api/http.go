@@ -34,6 +34,7 @@ var (
 	shaPattern          = regexp.MustCompile(`^[0-9a-f]{40}(?:[0-9a-f]{24})?$`)
 	fingerprintPattern  = regexp.MustCompile(`^[0-9a-f]{16}$`)
 	gitDeliveryPattern  = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+	reportPathPattern   = regexp.MustCompile(`^reports/r_[0-9a-f]{32}$`)
 )
 
 type HTTPOptions struct {
@@ -188,6 +189,16 @@ func (s *Server) deploy(w http.ResponseWriter, r *http.Request) {
 	if err := validateDeployRequest(request); err != nil {
 		s.writeError(w, r, http.StatusBadRequest, "invalid_input", err.Error())
 		return
+	}
+	if configured, ok := s.services[service]; ok {
+		faultMode := "none"
+		if request.FaultMode != nil {
+			faultMode = string(*request.FaultMode)
+		}
+		if !containsString(configured.FaultModes, faultMode) {
+			s.writeError(w, r, http.StatusBadRequest, "invalid_input", "fault_mode is not enabled for service")
+			return
+		}
 	}
 	intent := domain.Intent{Service: service, Version: string(request.Version), Trigger: domain.CLI}
 	if request.FaultMode != nil {
@@ -607,11 +618,24 @@ func publicError(err error) string {
 	if err == nil {
 		return "internal error"
 	}
-	message := err.Error()
-	if len(message) > 240 {
-		return message[:240]
+	switch {
+	case errors.Is(err, domain.ErrInvalidInput):
+		return err.Error()
+	case errors.Is(err, domain.ErrNotFound):
+		return "resource not found"
+	case errors.Is(err, domain.ErrCircuitOpen):
+		return "service circuit is open"
+	case errors.Is(err, domain.ErrNoRollbackTarget):
+		return "no rollback target is available"
+	case errors.Is(err, domain.ErrEvidenceUnavailable):
+		return "evidence is unavailable"
+	case errors.Is(err, domain.ErrReconciliationRequired):
+		return "startup reconciliation is incomplete"
+	case errors.Is(err, domain.ErrConflict):
+		return "request conflicts with current service state"
+	default:
+		return "internal error"
 	}
-	return message
 }
 
 func (s *Server) writeError(w http.ResponseWriter, r *http.Request, status int, code, message string) {
@@ -647,6 +671,15 @@ func validateDeployRequest(request wire.DeployRequest) error {
 		}
 	}
 	return nil
+}
+
+func containsString(values []string, target string) bool {
+	for _, value := range values {
+		if value == target {
+			return true
+		}
+	}
+	return false
 }
 
 func validateAlert(alert wire.Alert) error {
@@ -797,12 +830,15 @@ func (lookup durableReportLookup) Latest(ctx context.Context, deploymentID strin
 	if incident.Identity.DeployID != deploymentID || !validReportPath(incident.ReportBasePath) {
 		return Report{}, fmt.Errorf("%w: incident report path is invalid", domain.ErrEvidenceUnavailable)
 	}
-	base := filepathJoin(lookup.root, incident.ReportBasePath)
-	jsonBody, err := readReportFile(ctx, base+".json")
+	jsonPath, markdownPath, err := resolveContainedReportFiles(lookup.root, incident.ReportBasePath)
 	if err != nil {
 		return Report{}, err
 	}
-	markdown, err := readReportFile(ctx, base+".md")
+	jsonBody, err := readReportFile(ctx, jsonPath)
+	if err != nil {
+		return Report{}, err
+	}
+	markdown, err := readReportFile(ctx, markdownPath)
 	if err != nil {
 		return Report{}, err
 	}
@@ -810,14 +846,46 @@ func (lookup durableReportLookup) Latest(ctx context.Context, deploymentID strin
 }
 
 func validReportPath(path string) bool {
-	return strings.HasPrefix(path, "reports/") && len(path) > len("reports/") &&
-		!strings.Contains(path, "..") && !strings.ContainsAny(path, "\\") &&
-		!strings.HasSuffix(path, ".json") && !strings.HasSuffix(path, ".md")
+	return reportPathPattern.MatchString(path)
 }
 
-func filepathJoin(root, reportPath string) string {
-	parts := strings.Split(reportPath, "/")
-	return filepath.Join(append([]string{root}, parts...)...)
+func resolveContainedReportFiles(root, reportPath string) (string, string, error) {
+	rootPath, err := filepath.Abs(root)
+	if err != nil {
+		return "", "", fmt.Errorf("%w: resolve report root: %v", domain.ErrEvidenceUnavailable, err)
+	}
+	rootInfo, err := os.Stat(rootPath)
+	if err != nil {
+		return "", "", fmt.Errorf("%w: stat report root: %v", domain.ErrEvidenceUnavailable, err)
+	}
+	if !rootInfo.IsDir() {
+		return "", "", fmt.Errorf("%w: report root is not a directory", domain.ErrEvidenceUnavailable)
+	}
+	realRoot, err := filepath.EvalSymlinks(rootPath)
+	if err != nil {
+		return "", "", fmt.Errorf("%w: resolve report root symlinks: %v", domain.ErrEvidenceUnavailable, err)
+	}
+	base := filepath.Join(rootPath, filepath.FromSlash(reportPath))
+	resolved := make([]string, 2)
+	for index, suffix := range []string{".json", ".md"} {
+		path, pathErr := filepath.EvalSymlinks(base + suffix)
+		if pathErr != nil {
+			return "", "", fmt.Errorf("%w: resolve report file: %v", domain.ErrEvidenceUnavailable, pathErr)
+		}
+		relative, relativeErr := filepath.Rel(realRoot, path)
+		if relativeErr != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
+			return "", "", fmt.Errorf("%w: report path escapes root", domain.ErrEvidenceUnavailable)
+		}
+		info, statErr := os.Stat(path)
+		if statErr != nil {
+			return "", "", fmt.Errorf("%w: stat report file: %v", domain.ErrEvidenceUnavailable, statErr)
+		}
+		if !info.Mode().IsRegular() {
+			return "", "", fmt.Errorf("%w: report file is not regular", domain.ErrEvidenceUnavailable)
+		}
+		resolved[index] = path
+	}
+	return resolved[0], resolved[1], nil
 }
 
 func readReportFile(ctx context.Context, path string) ([]byte, error) {

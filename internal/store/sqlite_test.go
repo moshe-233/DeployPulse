@@ -171,6 +171,13 @@ func TestOpenMigratesSchemaVersionOne(t *testing.T) {
 		_ = seed.Close()
 		t.Fatal(err)
 	}
+	if _, err := seed.Exec(`
+		INSERT INTO services (name, updated_at) VALUES ('app', 1);
+		INSERT INTO deployments (id, service_name, trigger_type, version, target_slot, status, created_at, updated_at)
+		VALUES ('legacy', 'app', 'cli', 'v1', 'blue', 'PENDING', 1, 1)`); err != nil {
+		_ = seed.Close()
+		t.Fatal(err)
+	}
 	if err := seed.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -190,15 +197,7 @@ func TestOpenMigratesSchemaVersionOne(t *testing.T) {
 	if version != 2 {
 		t.Fatalf("migrated schema version = %d, want 2", version)
 	}
-	if _, err := db.writeDB.Exec(`INSERT INTO services (name, updated_at) VALUES ('app', 1)`); err != nil {
-		t.Fatal(err)
-	}
 	var sourceRepository, sourceRef, faultMode string
-	if _, err := db.writeDB.Exec(`
-		INSERT INTO deployments (id, service_name, trigger_type, version, target_slot, status, created_at, updated_at)
-		VALUES ('legacy', 'app', 'cli', 'v1', 'blue', 'PENDING', 1, 1)`); err != nil {
-		t.Fatal(err)
-	}
 	if err := db.readDB.QueryRow(`
 		SELECT source_repository, source_ref, fault_mode FROM deployments WHERE id = 'legacy'`,
 	).Scan(&sourceRepository, &sourceRef, &faultMode); err != nil {
@@ -206,6 +205,9 @@ func TestOpenMigratesSchemaVersionOne(t *testing.T) {
 	}
 	if sourceRepository != "" || sourceRef != "" || faultMode != "none" {
 		t.Fatalf("migration defaults = %q, %q, %q", sourceRepository, sourceRef, faultMode)
+	}
+	if _, err := db.Deployment(context.Background(), "legacy"); err != nil {
+		t.Fatalf("legacy deployment was not preserved across migration: %v", err)
 	}
 }
 

@@ -45,9 +45,27 @@ func TestManagementRequiresBearerAndRejectsUnknownJSONBeforeAdmission(t *testing
 	}
 }
 
+func TestStatusDoesNotExposeInternalErrorDetails(t *testing.T) {
+	fake := &apiFake{statusErr: errors.New(filepath.Join(t.TempDir(), "private", "state.sqlite"))}
+	server := newTestServer(t, fake, HTTPOptions{})
+
+	request := httptest.NewRequest(http.MethodGet, "/v1/services/demo", nil)
+	recorder := httptest.NewRecorder()
+	server.Handler().ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want 500", recorder.Code)
+	}
+	if strings.Contains(recorder.Body.String(), "state.sqlite") {
+		t.Fatalf("response leaked internal path: %s", recorder.Body.String())
+	}
+}
+
 func TestDeployCarriesFaultModeAndReturnsAdmission(t *testing.T) {
 	fake := &apiFake{deployment: testDeployment()}
-	server := newTestServer(t, fake, HTTPOptions{})
+	server := newTestServer(t, fake, HTTPOptions{Services: []config.Service{{
+		Name: "demo", FaultModes: []string{"none", "probe_fail", "slow", "error_5xx", "oom"},
+	}}})
 
 	request := httptest.NewRequest(http.MethodPost, "/v1/services/demo/deployments", strings.NewReader(`{"version":"v1.2.3","fault_mode":"oom"}`))
 	recorder := httptest.NewRecorder()
@@ -64,6 +82,24 @@ func TestDeployCarriesFaultModeAndReturnsAdmission(t *testing.T) {
 	}
 	if response.Outcome != string(domain.Accepted) || response.Deployment.ID != wire.DeploymentID(fake.deployment.ID) {
 		t.Fatalf("response = %+v", response)
+	}
+}
+
+func TestDeployRejectsFaultModeOutsideServiceWhitelist(t *testing.T) {
+	fake := &apiFake{}
+	server := newTestServer(t, fake, HTTPOptions{Services: []config.Service{{
+		Name: "demo", FaultModes: []string{"none"},
+	}}})
+
+	request := httptest.NewRequest(http.MethodPost, "/v1/services/demo/deployments", strings.NewReader(`{"version":"v1.2.3","fault_mode":"oom"}`))
+	recorder := httptest.NewRecorder()
+	server.Handler().ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400", recorder.Code)
+	}
+	if fake.submitCalls != 0 {
+		t.Fatalf("submit calls = %d, want 0", fake.submitCalls)
 	}
 }
 
@@ -256,14 +292,15 @@ func TestDurableReportLookupUsesLatestIncidentPath(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(root, "reports"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(root, "reports", "r-latest.json"), []byte(`{"id":"r-latest"}`), 0600); err != nil {
+	const reportID = "r_11111111111111111111111111111111"
+	if err := os.WriteFile(filepath.Join(root, "reports", reportID+".json"), []byte(`{"id":"r-latest"}`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(root, "reports", "r-latest.md"), []byte("# latest\n"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(root, "reports", reportID+".md"), []byte("# latest\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	lookup := NewDurableReportLookup(reportIncidentFake{
-		incident: domain.Incident{ID: "r-latest", Identity: domain.Identity{DeployID: "d_11111111111111111111111111111111"}, ReportBasePath: "reports/r-latest"},
+		incident: domain.Incident{ID: reportID, Identity: domain.Identity{DeployID: "d_11111111111111111111111111111111"}, ReportBasePath: "reports/" + reportID},
 	}, root)
 
 	report, err := lookup.Latest(context.Background(), "d_11111111111111111111111111111111")
@@ -272,6 +309,35 @@ func TestDurableReportLookupUsesLatestIncidentPath(t *testing.T) {
 	}
 	if string(report.JSON) != `{"id":"r-latest"}` || string(report.Markdown) != "# latest\n" {
 		t.Fatalf("report = %+v", report)
+	}
+}
+
+func TestDurableReportLookupRejectsSymlinkEscape(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "reports"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	outside := t.TempDir()
+	const reportID = "r_22222222222222222222222222222222"
+	if err := os.WriteFile(filepath.Join(outside, "report.json"), []byte(`{"outside":true}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "reports", reportID+".md"), []byte("# inside\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(outside, "report.json"), filepath.Join(root, "reports", reportID+".json")); err != nil {
+		t.Fatal(err)
+	}
+
+	lookup := NewDurableReportLookup(reportIncidentFake{
+		incident: domain.Incident{
+			ID: reportID, Identity: domain.Identity{DeployID: "d_11111111111111111111111111111111"},
+			ReportBasePath: "reports/" + reportID,
+		},
+	}, root)
+	_, err := lookup.Latest(context.Background(), "d_11111111111111111111111111111111")
+	if !errors.Is(err, domain.ErrEvidenceUnavailable) {
+		t.Fatalf("symlink escape error = %v, want evidence unavailable", err)
 	}
 }
 
@@ -288,6 +354,7 @@ type apiFake struct {
 	submitCalls int
 	lastIntent  domain.Intent
 	deployment  domain.Deployment
+	statusErr   error
 }
 
 func (f *apiFake) Submit(_ context.Context, intent domain.Intent) (domain.Deployment, domain.Disposition, error) {
@@ -318,6 +385,9 @@ func (f *apiFake) ReconcileOnStartup(context.Context, string) error {
 }
 
 func (f *apiFake) Status(context.Context, string) (domain.ServiceStatus, error) {
+	if f.statusErr != nil {
+		return domain.ServiceStatus{}, f.statusErr
+	}
 	return domain.ServiceStatus{Service: domain.Service{Name: "demo", Circuit: domain.Closed, UpdatedAt: time.Now().UTC()}}, nil
 }
 
@@ -345,7 +415,12 @@ func newTestServer(t *testing.T, fake *apiFake, options HTTPOptions) *Server {
 	options.Coordinator = fake
 	options.Queries = fake
 	if options.Services == nil {
-		options.Services = []config.Service{{Name: "demo", Repository: "owner/repo", Branches: []string{"refs/heads/main"}}}
+		options.Services = []config.Service{
+			{
+				Name: "demo", Repository: "owner/repo", Branches: []string{"refs/heads/main"},
+				FaultModes: []string{"none", "probe_fail", "slow", "error_5xx", "oom"},
+			},
+		}
 	}
 	server, err := NewHTTP(options)
 	if err != nil {
