@@ -46,6 +46,7 @@ type Options struct {
 	FailureLimit int64
 	BuildContext func(config.Service) (io.Reader, error)
 	NetworkID    string
+	WebhookWindow time.Duration
 }
 
 type coordinator struct {
@@ -83,6 +84,9 @@ func NewCoordinator(options Options) (Coordinator, error) {
 	if options.FailureLimit <= 0 {
 		options.FailureLimit = 3
 	}
+	if options.WebhookWindow <= 0 {
+		options.WebhookWindow = 5 * time.Minute
+	}
 	if options.HTTPClient == nil {
 		options.HTTPClient = &http.Client{Timeout: 5 * time.Second}
 	}
@@ -115,10 +119,22 @@ func (c *coordinator) Submit(ctx context.Context, intent domain.Intent) (domain.
 	if status.Service.ActiveSlot != nil && *status.Service.ActiveSlot == domain.Blue {
 		target = domain.Green
 	}
+	managed, err := c.options.Docker.ListManaged(ctx, intent.Service)
+	if err != nil {
+		return domain.Deployment{}, "", err
+	}
+	for _, existing := range managed {
+		if existing.Identity.Slot == target {
+			return domain.Deployment{}, "", fmt.Errorf("%w: target slot %s is occupied", domain.ErrConflict, target)
+		}
+	}
 	id := deploymentID(intent.Service, intent.Version, intent.Trigger, c.options.Now())
+	if intent.Trigger == domain.Webhook && intent.DeliveryID != "" {
+		id = intent.DeliveryID
+	}
 	admitted, disposition, err := c.options.Store.Admit(ctx, store.Admission{
 		Deployment: domain.Deployment{ID: id, Service: intent.Service, Trigger: intent.Trigger, Artifact: domain.Artifact{Version: intent.Version}, TargetSlot: target},
-		InstanceID: c.options.InstanceID, PID: c.options.PID, Now: c.options.Now(), LockExpiresAt: c.options.Now().Add(c.options.LockTTL), WebhookWindow: 5 * time.Minute,
+		InstanceID: c.options.InstanceID, PID: c.options.PID, Now: c.options.Now(), LockExpiresAt: c.options.Now().Add(c.options.LockTTL), WebhookWindow: c.options.WebhookWindow,
 	})
 	if err != nil || disposition != domain.Accepted {
 		return admitted, disposition, err

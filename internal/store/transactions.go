@@ -339,7 +339,7 @@ func (db *DB) Admit(ctx context.Context, admission Admission) (domain.Deployment
 			return fmt.Errorf("admit service %q: %w", input.Service, domain.ErrNotFound)
 		} else if err != nil {
 			return fmt.Errorf("read service %q: %w", input.Service, err)
-		} else if circuit == domain.Open {
+		} else if circuit == domain.Open && input.Trigger != domain.ManualRollback {
 			return fmt.Errorf("admit service %q: %w", input.Service, domain.ErrCircuitOpen)
 		}
 
