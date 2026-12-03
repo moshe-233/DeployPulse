@@ -1,0 +1,50 @@
+name: DeployPulse CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Static analysis and build
+        run: |
+          make vet
+          make build
+          make thin-client-check
+
+      - name: Go race test suite
+        run: make race
+
+      - name: Pre-commit hook regression tests
+        run: make hooks-test
+
+      - name: Contract and schema validation
+        run: make validate-contracts
+
+      - name: Infrastructure and benchmark self-tests
+        run: make infra-test
+
+      - name: Verify demo-app multi-stage image size and SHA-256
+        run: make image-verify
+
+      - name: Docker Engine SDK integration test
+        run: |
+          docker pull busybox:1.37.0
+          make docker-integration
