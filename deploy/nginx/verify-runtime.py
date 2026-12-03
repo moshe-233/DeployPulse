@@ -11,7 +11,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
+from urllib.request import ProxyHandler, Request, build_opener
+
+_DIRECT_OPENER = build_opener(ProxyHandler({}))
 
 
 REQUEST_BUDGET_SECONDS = 20
@@ -101,7 +103,7 @@ def probe_http(url: str, timeout: float = 5.0) -> ProbeResult:
     started = time.monotonic()
     request = Request(url, method="GET")
     try:
-        with urlopen(request, timeout=timeout) as response:
+        with _DIRECT_OPENER.open(request, timeout=timeout) as response:
             result = ProbeResult.from_response(
                 response.status, response.read(), time.monotonic() - started
             )

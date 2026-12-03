@@ -169,9 +169,11 @@ func (a *Adapter) Build(ctx context.Context, spec BuildSpec) (domain.Artifact, e
 		return domain.Artifact{}, errors.New("docker: build context must not be nil")
 	}
 	result, err := a.client.ImageBuild(ctx, readerOnly{Reader: spec.Context}, client.ImageBuildOptions{
-		Tags:       []string{spec.Tag},
-		Dockerfile: spec.Dockerfile,
-		Labels:     spec.Labels,
+		Tags:        []string{spec.Tag},
+		Dockerfile:  spec.Dockerfile,
+		Labels:      spec.Labels,
+		Remove:      true,
+		ForceRemove: true,
 	})
 	if err != nil {
 		return domain.Artifact{}, fmt.Errorf("docker: build image %q: %w", spec.Tag, err)

@@ -747,3 +747,45 @@ func dialListener(t *testing.T, address string) net.Conn {
 	t.Fatalf("listener at %s did not accept connections", address)
 	return nil
 }
+
+func TestPingBoundedDelayQuery(t *testing.T) {
+	metrics := NewMetrics()
+	handler := newHandler(serverTestConfig(FaultModeNone), metrics)
+
+	start := time.Now()
+	okResp := httptest.NewRecorder()
+	handler.ServeHTTP(okResp, httptest.NewRequest(http.MethodGet, "/api/ping?delay_ms=25", nil))
+	if okResp.Code != http.StatusOK {
+		t.Fatalf("valid delay_ms status = %d, want 200", okResp.Code)
+	}
+	if elapsed := time.Since(start); elapsed < 20*time.Millisecond {
+		t.Fatalf("valid delay_ms elapsed = %v, want >= 20ms", elapsed)
+	}
+
+	cancelCtx, cancel := context.WithCancel(context.Background())
+	cancelReq := httptest.NewRequest(http.MethodGet, "/api/ping?delay_ms=5000", nil).WithContext(cancelCtx)
+	cancelResp := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		handler.ServeHTTP(cancelResp, cancelReq)
+	}()
+	time.Sleep(15 * time.Millisecond)
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("canceled delay_ms request did not stop")
+	}
+	if cancelResp.Code != clientClosedRequestStatus {
+		t.Fatalf("canceled delay_ms status = %d, want %d", cancelResp.Code, clientClosedRequestStatus)
+	}
+
+	for _, raw := range []string{"-1", "20001", "abc", "1.5"} {
+		resp := httptest.NewRecorder()
+		handler.ServeHTTP(resp, httptest.NewRequest(http.MethodGet, "/api/ping?delay_ms="+raw, nil))
+		if resp.Code != http.StatusBadRequest {
+			t.Fatalf("delay_ms=%q status = %d, want 400", raw, resp.Code)
+		}
+	}
+}

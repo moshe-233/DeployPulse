@@ -48,6 +48,8 @@ type HTTPOptions struct {
 	DedupWindow  time.Duration
 	ReportLookup ReportLookup
 	Metrics      string
+	MetricsFunc  func(context.Context) string
+	OnRejection  func(service, reason string)
 	Ready        func() bool
 	Now          func() time.Time
 }
@@ -453,7 +455,12 @@ func (s *Server) metrics(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, r, http.StatusForbidden, "forbidden", "source address is not allowed")
 		return
 	}
-	metrics := s.options.Metrics
+	metrics := ""
+	if s.options.MetricsFunc != nil {
+		metrics = s.options.MetricsFunc(r.Context())
+	} else {
+		metrics = s.options.Metrics
+	}
 	if metrics == "" {
 		metrics = "# HELP deploypulse_up DeployPulse control plane availability\n# TYPE deploypulse_up gauge\ndeploypulse_up 1\n"
 	}
@@ -639,6 +646,16 @@ func publicError(err error) string {
 }
 
 func (s *Server) writeError(w http.ResponseWriter, r *http.Request, status int, code, message string) {
+	if s.options.OnRejection != nil && status >= 400 && status < 500 {
+		svc := ""
+		if r != nil {
+			svc = r.PathValue("service")
+		}
+		if !serviceNamePattern.MatchString(svc) {
+			svc = "unknown"
+		}
+		s.options.OnRejection(svc, code)
+	}
 	s.writeJSON(w, status, wire.ErrorResponse{Error: wire.ErrorDetail{Code: code, Message: message, RequestID: requestID(r)}})
 }
 

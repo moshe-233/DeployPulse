@@ -124,7 +124,7 @@ func (c *controller) ObserveTraffic(ctx context.Context, service string) (Traffi
 	if err := validateService(service); err != nil {
 		return Traffic{}, err
 	}
-	probe, cancel := context.WithTimeout(ctx, 3*time.Second)
+	probe, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	var observed Traffic
 	for range 3 {
@@ -132,8 +132,10 @@ func (c *controller) ObserveTraffic(ctx context.Context, service string) (Traffi
 		if err != nil {
 			return Traffic{}, err
 		}
-		req.URL.Path = "/api/ping"
-		req.URL.RawPath = ""
+		if req.URL.Path == "" || req.URL.Path == "/" {
+			req.URL.Path = "/api/ping"
+			req.URL.RawPath = ""
+		}
 		req.Host = service
 		req.Close = true
 		resp, err := c.opts.HTTPClient.Do(req)
@@ -143,7 +145,7 @@ func (c *controller) ObserveTraffic(ctx context.Context, service string) (Traffi
 		var payload trafficResponse
 		err = json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&payload)
 		resp.Body.Close()
-		if err != nil || resp.StatusCode != 200 {
+		if err != nil || (resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusInternalServerError) {
 			return Traffic{}, fmt.Errorf("nginx: traffic probe HTTP %d: %v", resp.StatusCode, err)
 		}
 		header := resp.Header.Get("X-DeployPulse-Deploy-ID")

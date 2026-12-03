@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/signal"
 	"runtime"
+	"strconv"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -108,6 +109,16 @@ func metricRoute(path string) string {
 }
 
 func handlePing(writer http.ResponseWriter, request *http.Request, config Config, oomAllocator func(), oomAttempted *atomic.Bool) {
+	var requestedDelay time.Duration
+	if rawDelay := request.URL.Query().Get("delay_ms"); rawDelay != "" {
+		delayMS, err := strconv.Atoi(rawDelay)
+		if err != nil || delayMS < 0 || delayMS > 20000 {
+			writeJSON(writer, http.StatusBadRequest, config, "delay_ms must be an integer between 0 and 20000")
+			return
+		}
+		requestedDelay = time.Duration(delayMS) * time.Millisecond
+	}
+
 	switch config.FaultMode {
 	case FaultModeSlow:
 		timer := time.NewTimer(config.SlowDuration)
@@ -129,6 +140,17 @@ func handlePing(writer http.ResponseWriter, request *http.Request, config Config
 		oomAllocator()
 		writeJSON(writer, http.StatusInternalServerError, config, "OOM injection failed: allocation completed without an OOM kill")
 		return
+	default:
+		if requestedDelay > 0 {
+			timer := time.NewTimer(requestedDelay)
+			defer timer.Stop()
+			select {
+			case <-timer.C:
+			case <-request.Context().Done():
+				writeJSON(writer, clientClosedRequestStatus, config, "request canceled")
+				return
+			}
+		}
 	}
 
 	writeJSON(writer, http.StatusOK, config, "")

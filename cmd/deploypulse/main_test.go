@@ -60,13 +60,52 @@ func TestRunRejectsReportJSONMarkdownConflict(t *testing.T) {
 	}
 }
 
+func TestRunDeployAndRollbackTableShowsAcceptedOutcome(t *testing.T) {
+	admission := wire.AdmissionResponse{
+		Outcome: "accepted",
+		Deployment: wire.Deployment{
+			ID:          "d_11111111111111111111111111111111",
+			Service:     "demo",
+			Version:     "v2",
+			Status:      "PENDING",
+			TriggerType: "cli",
+			TargetSlot:  "green",
+		},
+	}
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{name: "deploy", args: []string{"deploy", "demo", "--version", "v2"}},
+		{name: "rollback", args: []string{"rollback", "demo"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			code := run(tc.args, &stdout, &stderr, func(client.Options) (client.Client, error) {
+				return &cliFake{admission: admission}, nil
+			})
+			if code != 0 {
+				t.Fatalf("exit code = %d, stderr = %q", code, stderr.String())
+			}
+			out := stdout.String()
+			if !strings.Contains(out, "OUTCOME") || !strings.Contains(out, "accepted") {
+				t.Fatalf("table output = %q, want explicit OUTCOME/accepted", out)
+			}
+			if strings.Contains(out, "SUCCEEDED") {
+				t.Fatalf("202 output unexpectedly claims SUCCEEDED: %q", out)
+			}
+		})
+	}
+}
+
 type cliFake struct {
 	status    wire.StatusResponse
 	statusErr error
+	admission wire.AdmissionResponse
 }
 
 func (f *cliFake) Deploy(context.Context, wire.ServiceName, wire.DeployRequest) (wire.AdmissionResponse, error) {
-	return wire.AdmissionResponse{}, nil
+	return f.admission, nil
 }
 
 func (f *cliFake) Status(context.Context, wire.ServiceName) (wire.StatusResponse, error) {
@@ -78,7 +117,7 @@ func (f *cliFake) History(context.Context, wire.ServiceName, int, *wire.Deployme
 }
 
 func (f *cliFake) Rollback(context.Context, wire.ServiceName) (wire.AdmissionResponse, error) {
-	return wire.AdmissionResponse{}, nil
+	return f.admission, nil
 }
 
 func (f *cliFake) Unlock(context.Context, wire.ServiceName) (wire.Service, error) {

@@ -5,14 +5,18 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -50,11 +54,12 @@ type Options struct {
 }
 
 type coordinator struct {
-	options Options
-	root    context.Context
-	mu      sync.Mutex
-	queues  map[string]*sync.Mutex
-	work    sync.WaitGroup
+	options      Options
+	root         context.Context
+	mu           sync.Mutex
+	queues       map[string]*sync.Mutex
+	plannedStops map[string]struct{}
+	work         sync.WaitGroup
 }
 
 func NewCoordinator(options Options) (Coordinator, error) {
@@ -91,7 +96,35 @@ func NewCoordinator(options Options) (Coordinator, error) {
 	if options.HTTPClient == nil {
 		options.HTTPClient = &http.Client{Timeout: 5 * time.Second}
 	}
-	return &coordinator{options: options, root: options.RootContext, queues: make(map[string]*sync.Mutex)}, nil
+	return &coordinator{options: options, root: options.RootContext, queues: make(map[string]*sync.Mutex), plannedStops: make(map[string]struct{})}, nil
+}
+
+func (c *coordinator) markPlannedStop(containerID string) {
+	if containerID == "" {
+		return
+	}
+	c.mu.Lock()
+	c.plannedStops[containerID] = struct{}{}
+	c.mu.Unlock()
+}
+
+func (c *coordinator) unmarkPlannedStop(containerID string) {
+	if containerID == "" {
+		return
+	}
+	c.mu.Lock()
+	delete(c.plannedStops, containerID)
+	c.mu.Unlock()
+}
+
+func (c *coordinator) isPlannedStop(containerID string) bool {
+	if containerID == "" {
+		return false
+	}
+	c.mu.Lock()
+	_, ok := c.plannedStops[containerID]
+	c.mu.Unlock()
+	return ok
 }
 
 func (c *coordinator) serviceQueue(service string) *sync.Mutex {
@@ -174,10 +207,14 @@ func (c *coordinator) ManualRollback(ctx context.Context, service string) (domai
 	if err != nil {
 		return domain.Deployment{}, err
 	}
-	if status.Current == nil {
+	if status.Lock != nil || status.Current != nil {
+		return domain.Deployment{}, fmt.Errorf("%w: service has an active deployment", domain.ErrConflict)
+	}
+	if status.Service.Stable == nil || status.Service.Stable.DeployID == "" {
 		return domain.Deployment{}, domain.ErrNoRollbackTarget
 	}
-	previous, err := c.options.Store.PreviousStable(ctx, service, status.Current.ID)
+	currentID := status.Service.Stable.DeployID
+	previous, err := c.options.Store.PreviousStable(ctx, service, currentID)
 	if err != nil {
 		return domain.Deployment{}, err
 	}
@@ -190,12 +227,17 @@ func (c *coordinator) ManualRollback(ctx context.Context, service string) (domai
 		target = domain.Green
 	}
 	id := deploymentID(service, previous.Artifact.Version, domain.ManualRollback, c.options.Now())
-	rollbackOf := status.Current.ID
+	rollbackOf := currentID
 	admitted, _, err := c.options.Store.Admit(ctx, store.Admission{Deployment: domain.Deployment{ID: id, Service: service, Trigger: domain.ManualRollback, Artifact: previous.Artifact, TargetSlot: target, RollbackOf: &rollbackOf}, InstanceID: c.options.InstanceID, PID: c.options.PID, Now: c.options.Now(), LockExpiresAt: c.options.Now().Add(c.options.LockTTL)})
 	if err != nil {
 		return domain.Deployment{}, err
 	}
-	go func() { q := c.serviceQueue(service); q.Lock(); defer q.Unlock(); _ = c.execute(c.root, admitted) }()
+	c.startBackground(func() {
+		q := c.serviceQueue(service)
+		q.Lock()
+		defer q.Unlock()
+		_ = c.execute(c.root, admitted)
+	})
 	return admitted, nil
 }
 
@@ -204,7 +246,26 @@ func (c *coordinator) Unlock(ctx context.Context, service string) (domain.Servic
 }
 
 func (c *coordinator) Status(ctx context.Context, service string) (domain.ServiceStatus, error) {
-	return c.options.Store.Status(ctx, service)
+	status, err := c.options.Store.Status(ctx, service)
+	if err != nil {
+		return domain.ServiceStatus{}, err
+	}
+	if page, histErr := c.options.Store.History(ctx, domain.HistoryQuery{Service: service, Limit: 1}); histErr == nil && len(page.Items) > 0 {
+		latest := page.Items[0]
+		if latest.State == domain.Failed && latest.ErrorReason == "drain_timeout_in_flight" {
+			status.Warnings = append(status.Warnings, "active slot is serving without observation protection after drain_timeout_in_flight")
+		}
+	}
+	if status.Service.ActiveSlot != nil && c.options.Docker != nil {
+		if managed, listErr := c.options.Docker.ListManaged(ctx, service); listErr == nil {
+			for _, ctr := range managed {
+				if ctr.Running && ctr.Identity.Slot != *status.Service.ActiveSlot {
+					status.Warnings = append(status.Warnings, fmt.Sprintf("residual %s slot container %s remains running", ctr.Identity.Slot, ctr.ID))
+				}
+			}
+		}
+	}
+	return status, nil
 }
 func (c *coordinator) History(ctx context.Context, query domain.HistoryQuery) (domain.HistoryPage, error) {
 	return c.options.Store.History(ctx, query)
@@ -244,7 +305,7 @@ func (c *coordinator) execute(ctx context.Context, deployment domain.Deployment)
 		var reader io.Reader
 		reader, err = c.buildContext(ctx, service, deployment)
 		if err == nil {
-			artifact, err = c.options.Docker.Build(ctx, docker.BuildSpec{Context: reader, Dockerfile: service.Dockerfile, Tag: imageTag(service, deployment), Labels: map[string]string{"deploypulse.service": deployment.Service, "deploypulse.deploy_id": deployment.ID, "deploypulse.version": deployment.Artifact.Version, "deploypulse.slot": string(deployment.TargetSlot)}})
+			artifact, err = c.options.Docker.Build(ctx, docker.BuildSpec{Context: reader, Dockerfile: service.Dockerfile, Tag: imageTag(service, deployment), Labels: map[string]string{"deploypulse.artifact_service": deployment.Service, "deploypulse.artifact_version": deployment.Artifact.Version}})
 		}
 		if err == nil {
 			var inspectedArtifact domain.Artifact
@@ -259,11 +320,11 @@ func (c *coordinator) execute(ctx context.Context, deployment domain.Deployment)
 		if deployment.Trigger == domain.Webhook {
 			reason = "source_verification_failed"
 		}
-		if strings.Contains(err.Error(), "image digest mismatch") {
-			reason = "image_digest_mismatch"
-		}
 		if deployment.Trigger == domain.AutoRollback || deployment.Trigger == domain.ManualRollback {
 			reason = "stable_image_unavailable"
+		}
+		if strings.Contains(err.Error(), "image digest mismatch") {
+			reason = "image_sha256_mismatch"
 		}
 		return c.fail(ctx, deployment, domain.Building, reason, false)
 	}
@@ -295,6 +356,7 @@ func (c *coordinator) execute(ctx context.Context, deployment domain.Deployment)
 			_ = c.options.Sampler.Stop(ctx, container.ID)
 		}
 		if state, inspectErr := c.options.Docker.Inspect(ctx, container.ID); inspectErr == nil && state.Running {
+			c.markPlannedStop(container.ID)
 			_ = c.options.Docker.SignalTERM(ctx, container.ID)
 			_, _ = c.options.Docker.WaitExited(ctx, container.ID)
 		}
@@ -318,12 +380,13 @@ func (c *coordinator) execute(ctx context.Context, deployment domain.Deployment)
 		cleanupNew()
 		return c.fail(ctx, deployment, domain.Prechecking, "inspect_failed", false)
 	}
-	if err := c.options.Targets.Register(ctx, identity, inspected.Address); err != nil {
+	address := containerAddress(inspected.Address, service.ContainerPort)
+	if err := c.options.Targets.Register(ctx, identity, address); err != nil {
 		cleanupNew()
 		return c.fail(ctx, deployment, domain.Prechecking, "target_register_failed", false)
 	}
 	targetRegistered = true
-	if err := c.probe(ctx, inspected.Address, service); err != nil {
+	if err := c.probe(ctx, address, service); err != nil {
 		cleanupNew()
 		return c.fail(ctx, deployment, domain.Prechecking, "probe_failed", false)
 	}
@@ -341,7 +404,7 @@ func (c *coordinator) execute(ctx context.Context, deployment domain.Deployment)
 		cleanupNew()
 		return c.fail(ctx, deployment, domain.Switching, "nginx_begin_failed", false)
 	}
-	candidate, err := change.Prepare(ctx, nginx.Upstream{Identity: identity, ContainerID: container.ID, Address: inspected.Address})
+	candidate, err := change.Prepare(ctx, nginx.Upstream{Identity: identity, ContainerID: container.ID, Address: address})
 	activated := false
 	if err == nil {
 		err = change.Validate(ctx, candidate)
@@ -351,13 +414,10 @@ func (c *coordinator) execute(ctx context.Context, deployment domain.Deployment)
 		activated = err == nil
 	}
 	if err == nil {
-		traffic, observeErr := c.options.Nginx.ObserveTraffic(ctx, deployment.Service)
-		if observeErr == nil && traffic.Identity != identity {
-			observeErr = fmt.Errorf("nginx traffic identity mismatch: got %+v want %+v", traffic.Identity, identity)
-		}
-		err = observeErr
+		err = c.awaitActiveTraffic(ctx, deployment.Service, identity)
 	}
 	if err != nil {
+		slog.Error("nginx_switch_failed", "service", deployment.Service, "deploy_id", deployment.ID, "error", err)
 		var restoreErr error
 		if activated {
 			restoreErr = change.Restore(ctx, candidate)
@@ -377,12 +437,15 @@ func (c *coordinator) execute(ctx context.Context, deployment domain.Deployment)
 	_ = change.Close()
 	var drainedOld *nginx.Upstream
 	if old.ContainerID != "" && old.ContainerID != container.ID {
+		c.markPlannedStop(old.ContainerID)
 		drain, drainErr := c.options.Nginx.Drain(ctx, old)
 		if drainErr != nil {
+			c.unmarkPlannedStop(old.ContainerID)
 			switched := c.options.Now()
 			return c.options.Store.Fail(ctx, store.Failure{Transition: store.Transition{DeployID: deployment.ID, From: domain.Switching, To: domain.Failed, Now: switched}, Reason: "drain_failed", ActiveSlot: &deployment.TargetSlot, SwitchedAt: &switched, FailureThreshold: c.options.FailureLimit, ForceOpen: deployment.Trigger == domain.AutoRollback})
 		}
 		if !drain.Completed {
+			c.unmarkPlannedStop(old.ContainerID)
 			switched := c.options.Now()
 			return c.options.Store.Fail(ctx, store.Failure{Transition: store.Transition{DeployID: deployment.ID, From: domain.Switching, To: domain.Failed, Now: switched}, Reason: "drain_timeout_in_flight", ActiveSlot: &deployment.TargetSlot, SwitchedAt: &switched, FailureThreshold: c.options.FailureLimit})
 		}
@@ -462,6 +525,30 @@ func (c *coordinator) failAdmission(ctx context.Context, deployment domain.Deplo
 	return errors.Join(failures...)
 }
 
+func (c *coordinator) awaitActiveTraffic(ctx context.Context, service string, want domain.Identity) error {
+	deadlineCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	var lastErr error
+	for {
+		traffic, err := c.options.Nginx.ObserveTraffic(deadlineCtx, service)
+		if err == nil && traffic.Identity == want {
+			return nil
+		}
+		if err != nil {
+			lastErr = err
+		} else {
+			lastErr = fmt.Errorf("nginx traffic identity mismatch: got %+v want %+v", traffic.Identity, want)
+		}
+		timer := time.NewTimer(100 * time.Millisecond)
+		select {
+		case <-deadlineCtx.Done():
+			timer.Stop()
+			return lastErr
+		case <-timer.C:
+		}
+	}
+}
+
 func (c *coordinator) probe(ctx context.Context, address string, service config.Service) error {
 	path := service.Probe.Path
 	if path == "" {
@@ -480,9 +567,13 @@ func (c *coordinator) probe(ctx context.Context, address string, service config.
 		}
 		requestCtx, requestCancel := context.WithTimeout(probeCtx, singleTimeout)
 		req, requestErr := http.NewRequestWithContext(requestCtx, http.MethodGet, "http://"+address+path, nil)
-		if requestErr == nil {
+		if requestErr != nil {
+			successes = 0
+		} else {
 			resp, doErr := c.options.HTTPClient.Do(req)
-			if doErr == nil {
+			if doErr != nil {
+				successes = 0
+			} else {
 				_, _ = io.Copy(io.Discard, resp.Body)
 				_ = resp.Body.Close()
 				if resp.StatusCode >= 200 && resp.StatusCode < 300 {
@@ -548,6 +639,9 @@ func (c *coordinator) HandleEvent(ctx context.Context, event domain.Event) (doma
 	queue := c.serviceQueue(event.Identity.Service)
 	queue.Lock()
 	defer queue.Unlock()
+	if event.Source == domain.DockerDie && c.isPlannedStop(event.ContainerID) {
+		return domain.EventResult{Disposition: domain.Ignored, Reason: "planned_shutdown"}, nil
+	}
 	deployment, err := c.options.Store.Deployment(ctx, event.Identity.DeployID)
 	if err != nil {
 		return domain.EventResult{}, err
@@ -597,12 +691,13 @@ func (c *coordinator) HandleEvent(ctx context.Context, event domain.Event) (doma
 		return domain.EventResult{}, err
 	}
 	if result.Rollback != nil {
-		go func(rb domain.Deployment) {
+		rb := *result.Rollback
+		c.startBackground(func() {
 			q := c.serviceQueue(rb.Service)
 			q.Lock()
 			defer q.Unlock()
 			_ = c.execute(c.root, rb)
-		}(*result.Rollback)
+		})
 	}
 	return domain.EventResult{Disposition: result.Disposition, Reason: decision.Reason, IncidentID: evidence.ID}, nil
 }
@@ -650,10 +745,7 @@ func (c *coordinator) persistIncident(ctx context.Context, deployment domain.Dep
 			if readErr != nil {
 				logReading.UnavailableReason = readErr.Error()
 			} else {
-				lines := strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
-				if len(lines) == 1 && lines[0] == "" {
-					lines = []string{}
-				}
+				lines := demuxDockerLogLines(data)
 				logReading = observability.Reading[[]string]{Status: "available", Value: &lines}
 			}
 		} else {
@@ -665,14 +757,19 @@ func (c *coordinator) persistIncident(ctx context.Context, deployment domain.Dep
 		return domain.Incident{}, fmt.Errorf("%w: docker OOM classification requires Inspect.OOMKilled", domain.ErrEvidenceUnavailable)
 	}
 	dedupKey := decision.DedupKey
-	if phase != "observation" {
+	switch phase {
+	case "unobserved_active":
+		dedupKey = rollback.UnobservedActiveKey(rollback.Input{Deployment: deployment, Event: event})
+	case "post_observation":
 		dedupKey = rollback.PostObservationKey(rollback.Input{Deployment: deployment, Event: event})
 	}
 	incident := c.incidentFor(event, dedupKey, decision.Reason)
+	traffic := observability.Traffic{Observed: event.Source == domain.Alertmanager, P99Seconds: nil}
 	evidence, err := c.options.Reports.Persist(ctx, observability.Evidence{
 		Incident:      incident,
 		Event:         event,
 		Phase:         phase,
+		Traffic:       traffic,
 		Frozen:        frozen,
 		Inspect:       inspectReading,
 		Logs:          logReading,
@@ -840,4 +937,58 @@ func oppositeSlot(slot domain.Slot) domain.Slot {
 		return domain.Green
 	}
 	return domain.Blue
+}
+
+func containerAddress(raw string, port int) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || port <= 0 {
+		return trimmed
+	}
+	if _, _, err := net.SplitHostPort(trimmed); err == nil {
+		return trimmed
+	}
+	return net.JoinHostPort(trimmed, strconv.Itoa(port))
+}
+
+func demuxDockerLogLines(raw []byte) []string {
+	decoded := decodeDockerMultiplexed(raw)
+	text := strings.TrimSuffix(string(decoded), "\n")
+	if text == "" {
+		return []string{}
+	}
+	lines := strings.Split(text, "\n")
+	if len(lines) > 200 {
+		lines = lines[len(lines)-200:]
+	}
+	return lines
+}
+
+func decodeDockerMultiplexed(raw []byte) []byte {
+	if len(raw) < 8 {
+		return raw
+	}
+	var out bytes.Buffer
+	offset := 0
+	frames := 0
+	for offset < len(raw) {
+		if len(raw)-offset < 8 {
+			return raw
+		}
+		stream := raw[offset]
+		if (stream != 1 && stream != 2) || raw[offset+1] != 0 || raw[offset+2] != 0 || raw[offset+3] != 0 {
+			return raw
+		}
+		size := int(binary.BigEndian.Uint32(raw[offset+4 : offset+8]))
+		offset += 8
+		if size < 0 || offset+size > len(raw) {
+			return raw
+		}
+		out.Write(raw[offset : offset+size])
+		offset += size
+		frames++
+	}
+	if frames == 0 {
+		return raw
+	}
+	return out.Bytes()
 }

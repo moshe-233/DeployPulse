@@ -309,6 +309,20 @@ func TestTargetIgnoresTemporaryFiles(t *testing.T) {
 	}
 }
 
+func TestRegisterWritesContainerReadableTargetsFile(t *testing.T) {
+	writer, dir := testTargetWriter(t)
+	if err := writer.Register(context.Background(), testTargetIdentity(), "172.30.0.5:8080"); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(targetFilePath(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if perm := info.Mode().Perm(); perm&0o444 != 0o444 {
+		t.Fatalf("targets.json mode = %04o, want container-readable (0444 bits set)", perm)
+	}
+}
+
 func mustReadFile(t *testing.T, path string) []byte {
 	t.Helper()
 	data, err := os.ReadFile(path)

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/moshe-233/DeployPulse/internal/domain"
+	"strings"
 	"testing"
 	"time"
 )
@@ -160,5 +161,31 @@ func TestPolicyRejectsColonInDedupIdentifiers(t *testing.T) {
 	in.Event.Identity.Service = in.Deployment.Service
 	if _, err := NewPolicy().Evaluate(in); !errors.Is(err, domain.ErrInvalidInput) {
 		t.Fatalf("err=%v", err)
+	}
+}
+
+func TestPolicyOpensWithoutSchedulingRollbackWhenThresholdReached(t *testing.T) {
+	in := baseInput()
+	in.Service.ConsecutiveFailures = 2
+	in.FailureThreshold = 3
+	got, err := NewPolicy().Evaluate(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.CountFailure || !got.OpenCircuit || got.CreateRollback {
+		t.Fatalf("decision = %+v, want CountFailure=true OpenCircuit=true CreateRollback=false", got)
+	}
+}
+
+func TestPolicyUsesUnobservedPrefixForS6ActiveFailedDeployment(t *testing.T) {
+	in := baseInput()
+	in.Deployment.State = domain.Failed
+	in.Deployment.ErrorReason = "drain_timeout_in_flight"
+	got, err := NewPolicy().Evaluate(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Disposition != domain.Accepted || !strings.Contains(got.DedupKey, ":unobserved:") {
+		t.Fatalf("decision = %+v, want Accepted with :unobserved: dedup key", got)
 	}
 }
