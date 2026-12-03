@@ -789,3 +789,72 @@ func TestPingBoundedDelayQuery(t *testing.T) {
 		}
 	}
 }
+
+func TestSlowRouteIsBoundedCountedAndIndependentOfFaultMode(t *testing.T) {
+	tests := []struct {
+		name        string
+		mode        FaultMode
+		query       string
+		wantStatus  int
+		wantElapsed time.Duration
+	}{
+		{name: "none delay", mode: FaultModeNone, query: "?delay_ms=25", wantStatus: http.StatusOK, wantElapsed: 20 * time.Millisecond},
+		{name: "zero delay", mode: FaultModeNone, query: "?delay_ms=0", wantStatus: http.StatusOK},
+		{name: "no query", mode: FaultModeNone, query: "", wantStatus: http.StatusOK},
+		{name: "fault mode slow is independent", mode: FaultModeSlow, query: "?delay_ms=5", wantStatus: http.StatusOK},
+		{name: "fault mode error_5xx is independent", mode: FaultModeError5xx, query: "?delay_ms=5", wantStatus: http.StatusOK},
+		{name: "fault mode probe_fail is independent", mode: FaultModeProbeFail, query: "?delay_ms=5", wantStatus: http.StatusOK},
+		{name: "overflow", mode: FaultModeNone, query: "?delay_ms=20001", wantStatus: http.StatusBadRequest},
+		{name: "negative", mode: FaultModeNone, query: "?delay_ms=-1", wantStatus: http.StatusBadRequest},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			handler := newHandler(serverTestConfig(test.mode), NewMetrics())
+			start := time.Now()
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/slow"+test.query, nil))
+			if response.Code != test.wantStatus {
+				t.Fatalf("status = %d, want %d", response.Code, test.wantStatus)
+			}
+			if test.wantElapsed > 0 && time.Since(start) < test.wantElapsed {
+				t.Fatalf("elapsed = %v, want >= %v", time.Since(start), test.wantElapsed)
+			}
+		})
+	}
+}
+
+func TestSlowRouteRecordsFixedMetricRouteAndInFlight(t *testing.T) {
+	metrics := NewMetrics()
+	handler := newHandler(serverTestConfig(FaultModeNone), metrics)
+	request := httptest.NewRequest(http.MethodGet, "/api/slow?delay_ms=5", nil)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		handler.ServeHTTP(httptest.NewRecorder(), request)
+	}()
+	waitForGauge(t, metrics, 1)
+	metricsResponse := httptest.NewRecorder()
+	handler.ServeHTTP(metricsResponse, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if !strings.Contains(metricsResponse.Body.String(), "http_in_flight_requests 1") {
+		t.Fatalf("metrics missing in-flight count while /api/slow is running:\n%s", metricsResponse.Body.String())
+	}
+	<-done
+	waitForGauge(t, metrics, 0)
+	final := httptest.NewRecorder()
+	handler.ServeHTTP(final, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if !strings.Contains(final.Body.String(), `route="/api/slow"`) {
+		t.Fatalf("metrics missing fixed /api/slow route label after completion:\n%s", final.Body.String())
+	}
+}
+
+func waitForGauge(t *testing.T, metrics *Metrics, want int64) {
+	t.Helper()
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		if metrics.inFlight.Load() == want {
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatalf("in-flight gauge = %d, want %d", metrics.inFlight.Load(), want)
+}

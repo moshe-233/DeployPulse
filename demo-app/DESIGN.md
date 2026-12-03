@@ -89,6 +89,8 @@
 | `GET /api/ping` | `200` | `200` | 固定延迟后 `200` | `500` | 分配并逐页写入内存，直到容器被内核杀死 |
 | `GET /metrics` | Prometheus 文本 | Prometheus 文本 | Prometheus 文本 | Prometheus 文本 | OOM 前可抓取 |
 
+`GET /api/slow` 是与 `FAULT_MODE` 完全独立的 S1 专用有界慢请求路由：仅接受受限 `?delay_ms=<0..20000>`（非法或超界返回 `400`），计入 `http_in_flight_requests`、`http_requests_total`（`route="/api/slow"`）与 `http_request_duration_seconds`，但不参与 `route="/api/ping"` 的 P99/5xx 告警，从而让零 502 压测的真实 2s 慢请求不会误触发自动回滚。
+
 未知路径返回 `404`，不支持的方法返回 `405` 并设置 `Allow: GET`。业务响应使用 JSON，响应内容包含服务、版本、槽位和当前故障模式，便于切流验收确认当前容器身份。
 
 ## 指标

@@ -28,6 +28,7 @@ class BenchConfig:
     min_requests: int
     slow_ratio: float
     slow_delay_ms: int
+    slow_path: str
     timeout_seconds: float
     min_switches: int
     expected_versions: Tuple[str, ...]
@@ -244,7 +245,7 @@ def run_benchmark(cfg: BenchConfig) -> Dict[str, Any]:
                     cfg.slow_ratio > 0
                     and math.floor((seq + 1) * cfg.slow_ratio) > math.floor(seq * cfg.slow_ratio)
                 )
-                req_path = f"{base_path}?delay_ms={cfg.slow_delay_ms}" if is_slow else base_path
+                req_path = f"{cfg.slow_path}?delay_ms={cfg.slow_delay_ms}" if is_slow else base_path
                 t0 = time.monotonic()
                 ts = time.time()
                 status, headers, body, err = client.request_once(req_path, cfg.host_header)
@@ -369,6 +370,7 @@ def run_benchmark(cfg: BenchConfig) -> Dict[str, Any]:
             "min_requests": cfg.min_requests,
             "slow_ratio": cfg.slow_ratio,
             "slow_delay_ms": cfg.slow_delay_ms,
+            "slow_path": cfg.slow_path,
             "min_switches": cfg.min_switches,
             "expected_versions": list(cfg.expected_versions),
         },
@@ -415,7 +417,6 @@ def _run_self_test() -> int:
                 {"service": "demo", "version": state["version"], "slot": state["slot"]}
             ).encode("utf-8")
             self.send_response(200)
-            self.send_header("Content-Type", "application/json")
             self.send_header("X-DeployPulse-Deploy-ID", state["deploy_id"])
             self.send_header("Content-Length", str(len(payload)))
             self.end_headers()
@@ -445,6 +446,7 @@ def _run_self_test() -> int:
                 min_requests=80,
                 slow_ratio=0.15,
                 slow_delay_ms=10,
+                slow_path="/api/slow",
                 timeout_seconds=3.0,
                 min_switches=2,
                 expected_versions=("v1", "v2", "v3"),
@@ -470,6 +472,7 @@ def _run_self_test() -> int:
             min_requests=4,
             slow_ratio=0.0,
             slow_delay_ms=0,
+            slow_path="/api/slow",
             timeout_seconds=2.0,
             min_switches=0,
             expected_versions=(),
@@ -499,6 +502,7 @@ def _parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser.add_argument("--min-requests", type=int, default=5000)
     parser.add_argument("--slow-ratio", type=float, default=0.12)
     parser.add_argument("--slow-delay-ms", type=int, default=2000)
+    parser.add_argument("--slow-path", default="/api/slow")
     parser.add_argument("--timeout", type=float, default=10.0)
     parser.add_argument("--min-switches", type=int, default=2)
     parser.add_argument("--expected-versions", default="")
@@ -527,6 +531,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         min_requests=args.min_requests,
         slow_ratio=args.slow_ratio,
         slow_delay_ms=args.slow_delay_ms,
+        slow_path=args.slow_path,
         timeout_seconds=args.timeout,
         min_switches=args.min_switches,
         expected_versions=expected,

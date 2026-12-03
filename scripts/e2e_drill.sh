@@ -277,6 +277,7 @@ python3 "$ROOT_DIR/scripts/bench_zero_502.py" \
   --min-requests 5000 \
   --slow-ratio 0.12 \
   --slow-delay-ms 2000 \
+  --slow-path /api/slow \
   --min-switches 2 \
   --expected-versions "v1,v2,v3" \
   --management-url "$MGMT_URL" \

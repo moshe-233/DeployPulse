@@ -68,7 +68,7 @@ func newHandlerWithAllocator(config Config, metrics *Metrics, oomAllocator func(
 		route := metricRoute(request.URL.Path)
 		recordingWriter := &responseWriter{ResponseWriter: writer}
 
-		if request.URL.Path == "/api/ping" && request.Method == http.MethodGet {
+		if (request.URL.Path == "/api/ping" || request.URL.Path == "/api/slow") && request.Method == http.MethodGet {
 			release := metrics.BeginBusinessRequest()
 			defer release()
 		}
@@ -85,6 +85,8 @@ func newHandlerWithAllocator(config Config, metrics *Metrics, oomAllocator func(
 			writeJSON(recordingWriter, status, config, "")
 		case request.URL.Path == "/api/ping":
 			handlePing(recordingWriter, request, config, oomAllocator, &oomAttempted)
+		case request.URL.Path == "/api/slow":
+			handleSlow(recordingWriter, request, config)
 		case request.URL.Path == "/metrics":
 			metrics.Handler().ServeHTTP(recordingWriter, request)
 		default:
@@ -101,22 +103,52 @@ func newHandlerWithAllocator(config Config, metrics *Metrics, oomAllocator func(
 
 func metricRoute(path string) string {
 	switch path {
-	case "/healthz", "/api/ping", "/metrics":
+	case "/healthz", "/api/ping", "/api/slow", "/metrics":
 		return path
 	default:
 		return "unknown"
 	}
 }
 
-func handlePing(writer http.ResponseWriter, request *http.Request, config Config, oomAllocator func(), oomAttempted *atomic.Bool) {
-	var requestedDelay time.Duration
-	if rawDelay := request.URL.Query().Get("delay_ms"); rawDelay != "" {
-		delayMS, err := strconv.Atoi(rawDelay)
-		if err != nil || delayMS < 0 || delayMS > 20000 {
-			writeJSON(writer, http.StatusBadRequest, config, "delay_ms must be an integer between 0 and 20000")
+func parseDelay(request *http.Request) (time.Duration, error) {
+	rawDelay := request.URL.Query().Get("delay_ms")
+	if rawDelay == "" {
+		return 0, nil
+	}
+	delayMS, err := strconv.Atoi(rawDelay)
+	if err != nil || delayMS < 0 || delayMS > 20000 {
+		return 0, errors.New("delay_ms must be an integer between 0 and 20000")
+	}
+	return time.Duration(delayMS) * time.Millisecond, nil
+}
+
+// handleSlow serves the S1 bounded slow-request route. It is deliberately
+// independent of FAULT_MODE so that zero-502 flood tests never collide with
+// observing P99 alerts on /api/ping.
+func handleSlow(writer http.ResponseWriter, request *http.Request, config Config) {
+	delay, err := parseDelay(request)
+	if err != nil {
+		writeJSON(writer, http.StatusBadRequest, config, err.Error())
+		return
+	}
+	if delay > 0 {
+		timer := time.NewTimer(delay)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+		case <-request.Context().Done():
+			writeJSON(writer, clientClosedRequestStatus, config, "request canceled")
 			return
 		}
-		requestedDelay = time.Duration(delayMS) * time.Millisecond
+	}
+	writeJSON(writer, http.StatusOK, config, "")
+}
+
+func handlePing(writer http.ResponseWriter, request *http.Request, config Config, oomAllocator func(), oomAttempted *atomic.Bool) {
+	requestedDelay, err := parseDelay(request)
+	if err != nil {
+		writeJSON(writer, http.StatusBadRequest, config, err.Error())
+		return
 	}
 
 	switch config.FaultMode {
