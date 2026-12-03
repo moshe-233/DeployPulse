@@ -526,11 +526,13 @@ func (c *coordinator) failAdmission(ctx context.Context, deployment domain.Deplo
 }
 
 func (c *coordinator) awaitActiveTraffic(ctx context.Context, service string, want domain.Identity) error {
-	deadlineCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	deadlineCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	var lastErr error
 	for {
-		traffic, err := c.options.Nginx.ObserveTraffic(deadlineCtx, service)
+		attemptCtx, attemptCancel := context.WithTimeout(deadlineCtx, 2*time.Second)
+		traffic, err := c.options.Nginx.ObserveTraffic(attemptCtx, service)
+		attemptCancel()
 		if err == nil && traffic.Identity == want {
 			return nil
 		}

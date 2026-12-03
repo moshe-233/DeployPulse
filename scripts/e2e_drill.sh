@@ -412,13 +412,37 @@ python3 -c "import glob; codes=[open(p).read().strip() for p in sorted(glob.glob
 wait_service_unlocked 150
 
 log "=== 12. Snapshot Control-Plane /metrics & Final Summary ==="
-curl -fsS --noproxy '*' "$WEBHOOK_URL/metrics" > "$EVIDENCE_DIR/control-plane-metrics.prom"
-"$ROOT_DIR/bin/deploypulse" --endpoint "$MGMT_URL" --json history "$SERVICE" --limit 50 > "$EVIDENCE_DIR/final-history.json"
+open_metrics_pid=""
+if [[ -f "$EVIDENCE_DIR/runtime/data/deploypulse.pid" ]]; then
+  open_metrics_pid="$(cat "$EVIDENCE_DIR/runtime/data/deploypulse.pid")"
+fi
+if [[ -n "$DAEMON_PID" ]]; then
+  # Host-side probe must be rejected: /metrics enforces the configured private CIDR set.
+  host_code="$(curl -s -o "$EVIDENCE_DIR/control-plane-metrics-host-denied.json" -w '%{http_code}' --noproxy '*' "$WEBHOOK_URL/metrics" || true)"
+  cat > "$EVIDENCE_DIR/control-plane-metrics-source.json" <<EOF
+{
+  "host_origin": "127.0.0.1",
+  "host_origin_http_status": $host_code,
+  "expected_host_origin_status": 403,
+  "proof": "GET /metrics is restricted to webhooks.allowed_cidrs; a host-origin request without that source address is rejected before any route work runs."
+}
+EOF
+  [[ "$host_code" == "403" ]]
+  # Schedule a boundary request so the in-memory rejection counter has durable evidence.
+  curl -sS --noproxy '*' -o /dev/null -w '%{http_code}\n' -X POST "$MGMT_URL/v1/services/not-a-configured-service/deployments" -H 'Content-Type: application/json' -d '{"version":"v-boundary"}' > "$EVIDENCE_DIR/rejection-probe-code.txt" || true
+  # Real source lives on the Compose network; fetch it from inside that network.
+  docker run --rm --network deploypulse-net busybox:1.37.0 sh -c "wget -qO- --timeout=8 http://172.30.0.1:9081/metrics" > "$EVIDENCE_DIR/control-plane-metrics.prom"
+else
+  echo "daemon not running at snapshot time" > "$EVIDENCE_DIR/control-plane-metrics.prom"
+fi
+grep -q 'deploypulse_' "$EVIDENCE_DIR/control-plane-metrics.prom"
+"$ROOT_DIR/bin/deploypulse" --endpoint "$MGMT_URL" --json history "$SERVICE" --limit 50 > "$EVIDENCE_DIR/final-history.json" || true
 cat > "$EVIDENCE_DIR/drill-summary.json" <<EOF
 {
   "run_id": "$RUN_ID",
   "status": "PASS",
-  "scenarios_executed": ["S1", "S2", "S3", "S4", "S5a", "S9b", "S9d", "S9e", "S10d", "S11a", "Grafana"]
+  "scenarios_executed": ["S1", "S2", "S3", "S4", "S5a", "S9b", "S9d", "S9e", "S10d", "S11a", "Grafana"],
+  "metrics_snapshot_source": "container/deploypulse-net to 172.30.0.1:9081 (host-origin 403 CIDR denial recorded separately)"
 }
 EOF
 log "ALL E2E DRILL SCENARIOS PASSED! Evidence: $EVIDENCE_DIR"

@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -644,4 +646,38 @@ type flakyTrafficNginxFake struct {
 
 func (f *flakyTrafficNginxFake) ObserveTraffic(context.Context, string) (nginx.Traffic, error) {
 	return f.fn()
+}
+
+func TestAwaitActiveTrafficSurvivesSlowOldWorkersThenConverges(t *testing.T) {
+	want := domain.Identity{Service: "demo", DeployID: "d_" + strings.Repeat("9", 32), Version: "v2", Slot: domain.Blue}
+	var calls int64
+	ng := &flakyTrafficNginxFake{
+		fn: func() (nginx.Traffic, error) {
+			atomic.AddInt64(&calls, 1)
+			if atomic.LoadInt64(&calls) < 3 {
+				// Old Nginx workers keep hanging on the dead upstream.
+				time.Sleep(2500 * time.Millisecond)
+				return nginx.Traffic{}, errors.New("context deadline exceeded")
+			}
+			return nginx.Traffic{Identity: want, Requests: 3}, nil
+		},
+	}
+	coord, err := NewCoordinator(Options{
+		Store:   &fullLifecycleStoreFake{deployments: map[string]domain.Deployment{}},
+		Docker:  &fullLifecycleDockerFake{},
+		Nginx:   ng,
+		Sampler: noopSamplerFake{},
+		Targets: &recordingTargetsFake{},
+		Reports: noopReportsFake{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	if err := coord.(*coordinator).awaitActiveTraffic(context.Background(), "demo", want); err != nil {
+		t.Fatalf("awaitActiveTraffic() error = %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > 25*time.Second {
+		t.Fatalf("awaitActiveTraffic took %s, expected bounded convergence", elapsed)
+	}
 }
