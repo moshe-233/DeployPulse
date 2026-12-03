@@ -89,7 +89,7 @@ func (m *Metrics) BeginBusinessRequest() func() {
 
 func (m *Metrics) Observe(route, method string, status int, duration time.Duration) {
 	switch route {
-	case "/healthz", "/api/ping", "/metrics":
+	case "/healthz", "/api/ping", "/api/slow", "/metrics":
 	default:
 		route = "unknown"
 	}

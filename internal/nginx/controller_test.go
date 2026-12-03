@@ -291,6 +291,36 @@ func TestObserveTrafficMatchesFullIdentity(t *testing.T) {
 	}
 }
 
+func TestObserveTrafficPreservesExplicitHealthPathAndAcceptsUpstream500Identity(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if request.URL.Path != "/healthz" {
+			t.Errorf("traffic probe path = %s, want /healthz", request.URL.Path)
+		}
+		writer.Header().Set("X-DeployPulse-Deploy-ID", "d_456")
+		writer.WriteHeader(http.StatusInternalServerError)
+		_, _ = io.WriteString(writer, `{"service":"demo","version":"v-5xx","slot":"green"}`)
+	}))
+	defer server.Close()
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "nginx.conf"), []byte("live\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	controller, err := New(&controllerTestEngine{execResults: map[string]docker.ExecResult{}}, Options{
+		HostConfigDir: root, ContainerConfigDir: "/etc/nginx/generated", NginxContainer: "nginx",
+		TrafficURL: server.URL + "/healthz", HTTPClient: server.Client(), PollInterval: time.Millisecond,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	traffic, err := controller.ObserveTraffic(context.Background(), "demo")
+	if err != nil {
+		t.Fatalf("ObserveTraffic: %v", err)
+	}
+	if traffic.Identity != (domain.Identity{Service: "demo", DeployID: "d_456", Version: "v-5xx", Slot: domain.Green}) {
+		t.Fatalf("traffic identity = %+v", traffic.Identity)
+	}
+}
+
 func TestActiveConfigAndRestoreAcrossServices(t *testing.T) {
 	root := t.TempDir()
 	live := filepath.Join(root, "nginx.conf")

@@ -479,6 +479,12 @@ func TestBuildDrainsNormalJSONAndReturnsVerifiedDigestWithoutClosingContext(t *t
 			if got := r.URL.Query().Get("t"); got != "registry/app:release" {
 				t.Errorf("tag query = %q", got)
 			}
+			if got := r.URL.Query().Get("rm"); got == "0" {
+				t.Errorf("rm query = %q, want enabled (omitted or 1)", got)
+			}
+			if got := r.URL.Query().Get("forcerm"); got != "1" {
+				t.Errorf("forcerm query = %q, want 1", got)
+			}
 			_, _ = io.WriteString(w, `{"stream":"Step 1/1\n"}`+"\n")
 		case r.Method == http.MethodGet && r.URL.Path == "/images/registry/app:release/json":
 			_, _ = io.WriteString(w, `{"Id":"`+testImageDigest+`"}`)

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
@@ -53,7 +54,10 @@ func main() {
 	var options daemonOptions
 	flag.StringVar(&options.ConfigPath, "config", "/etc/deploypulse/config.yaml", "")
 	flag.Parse()
+	logger := slog.New(slog.NewJSONHandler(os.Stderr, nil))
+	slog.SetDefault(logger)
 	if err := runDaemon(context.Background(), options); err != nil {
+		logger.Error("daemon_exit", "error", err)
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
@@ -99,6 +103,7 @@ func runDaemon(parent context.Context, options daemonOptions) error {
 		return fmt.Errorf("startup reconciliation: %w", err)
 	}
 	runtime.ready.Store(true)
+	slog.Info("daemon_ready", "instance_id", instanceID, "management_listen", cfg.Management.Listen, "webhooks_listen", cfg.Webhooks.Listen)
 
 	management := &http.Server{Addr: cfg.Management.Listen, Handler: runtime.http.ManagementHandler()}
 	webhooks := &http.Server{Addr: cfg.Webhooks.Listen, Handler: runtime.http.WebhookHandler()}
@@ -115,7 +120,9 @@ func runDaemon(parent context.Context, options daemonOptions) error {
 	var runErr error
 	select {
 	case <-root.Done():
+		slog.Info("daemon_shutdown_signal", "instance_id", instanceID)
 	case err := <-serverErrors:
+		slog.Error("daemon_server_error", "instance_id", instanceID, "error", err)
 		stop()
 		runErr = err
 	}
@@ -130,6 +137,7 @@ func runDaemon(parent context.Context, options daemonOptions) error {
 			runErr = errors.Join(runErr, shutdownErr)
 		}
 	}
+	slog.Info("daemon_stopped", "instance_id", instanceID, "error", runErr)
 	return runErr
 }
 
@@ -205,12 +213,24 @@ func newRuntime(ctx context.Context, cfg config.Config, instanceID string, env m
 		waitForWork = waiter.Wait
 	}
 	runtime := &daemonRuntime{engine: engine, store: database, coordinator: coordinator, waitForWork: waitForWork}
+	var latestSnapshots func() []observability.ContainerSnapshot
+	if provider, ok := sampler.(interface{ LatestSnapshots() []observability.ContainerSnapshot }); ok {
+		latestSnapshots = provider.LatestSnapshots
+	}
+	metricsCollector := observability.NewMetricsCollector(observability.MetricsOptions{
+		ProcRoot:        "/proc",
+		DiskPath:        filepath.Dir(cfg.Storage.Path),
+		LatestSnapshots: latestSnapshots,
+		DurableMetrics:  func(ctx context.Context) (observability.DurableMetrics, error) { return loadDurableMetrics(ctx, database) },
+	})
 	httpServer, err := api.NewHTTP(api.HTTPOptions{
 		Coordinator: coordinator, Queries: coordinator, Services: cfg.Services,
 		Token: lookupEnv(env, cfg.Management.TokenEnv), GitSecret: lookupEnv(env, cfg.Webhooks.GitSecretEnv),
 		AllowedCIDRs: cfg.Webhooks.AllowedCIDRs, MaxBodyBytes: cfg.Webhooks.MaxBodyBytes,
 		DedupWindow:  durationOr(cfg.Webhooks.DedupWindow, 5*time.Minute),
 		ReportLookup: api.NewDurableReportLookup(database, filepath.Dir(cfg.Storage.Path)),
+		MetricsFunc:  metricsCollector.Render,
+		OnRejection:  metricsCollector.RecordRejection,
 		Ready:        func() bool { return runtime.ready.Load() },
 	})
 	if err != nil {
@@ -461,6 +481,40 @@ func (source containerSource) Stats(ctx context.Context, id string) (observabili
 		return observability.ContainerStats{}, err
 	}
 	return observability.ContainerStats{ReadAt: stats.ReadAt, CPUUsageNS: stats.CPUUsageNS, MemoryBytes: stats.MemoryBytes}, nil
+}
+
+func loadDurableMetrics(ctx context.Context, database *store.DB) (observability.DurableMetrics, error) {
+	snap, err := database.MetricsSnapshot(ctx)
+	if err != nil {
+		return observability.DurableMetrics{}, err
+	}
+	result := observability.DurableMetrics{
+		Services:    make([]observability.ServiceStateMetric, 0, len(snap.Services)),
+		Deployments: make([]observability.DeploymentCounterMetric, 0, len(snap.Deployments)),
+		Rollbacks:   make([]observability.DeploymentCounterMetric, 0, len(snap.Rollbacks)),
+		Incidents:   make([]observability.IncidentCounterMetric, 0, len(snap.Incidents)),
+	}
+	for _, s := range snap.Services {
+		result.Services = append(result.Services, observability.ServiceStateMetric{
+			Service: s.Service, CircuitOpen: s.CircuitOpen, ConsecutiveFailures: s.ConsecutiveFailures,
+		})
+	}
+	for _, d := range snap.Deployments {
+		result.Deployments = append(result.Deployments, observability.DeploymentCounterMetric{
+			Service: d.Service, TriggerType: d.TriggerType, Result: d.Result, Count: d.Count,
+		})
+	}
+	for _, r := range snap.Rollbacks {
+		result.Rollbacks = append(result.Rollbacks, observability.DeploymentCounterMetric{
+			Service: r.Service, TriggerType: r.TriggerType, Result: r.Result, Count: r.Count,
+		})
+	}
+	for _, i := range snap.Incidents {
+		result.Incidents = append(result.Incidents, observability.IncidentCounterMetric{
+			Service: i.Service, TriggerSource: i.TriggerSource, Count: i.Count,
+		})
+	}
+	return result, nil
 }
 
 var _ observability.ContainerSource = containerSource{}

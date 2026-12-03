@@ -495,6 +495,44 @@ func (r *frameRing) snapshot() []Snapshot {
 	return frames
 }
 
+// ContainerSnapshot exposes the latest bounded sample for Prometheus exposition.
+type ContainerSnapshot struct {
+	Identity    domain.Identity
+	ContainerID string
+	HasSample   bool
+	Latest      Snapshot
+}
+
+// LatestSnapshots returns the most recent sample recorded for each tracked container.
+func (s *sampler) LatestSnapshots() []ContainerSnapshot {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	entries := make([]*samplerEntry, 0, len(s.entries))
+	for _, entry := range s.entries {
+		entries = append(entries, entry)
+	}
+	s.mu.Unlock()
+
+	results := make([]ContainerSnapshot, 0, len(entries))
+	for _, entry := range entries {
+		entry.mu.Lock()
+		snap := ContainerSnapshot{
+			Identity:    entry.identity,
+			ContainerID: entry.containerID,
+		}
+		if entry.ring.length > 0 {
+			lastIdx := (entry.ring.head + entry.ring.length - 1) % entry.ring.capacity
+			snap.HasSample = true
+			snap.Latest = entry.ring.slots[lastIdx]
+		}
+		entry.mu.Unlock()
+		results = append(results, snap)
+	}
+	return results
+}
+
 func estimateSnapshot(snapshot Snapshot) int64 {
 	estimate := int64(128)
 	estimate += estimateReading(snapshot.CPUUsageNS)

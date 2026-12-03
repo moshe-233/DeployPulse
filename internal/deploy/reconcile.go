@@ -18,7 +18,7 @@ func (c *coordinator) reconcileDeployment(ctx context.Context, deployment domain
 	if deployment.State == domain.Observing {
 		return c.reconcileObserving(ctx, deployment, instanceID)
 	}
-	if deployment.State == domain.Prechecking {
+	if deployment.State == domain.Building || deployment.State == domain.Prechecking {
 		c.cleanupInterrupted(ctx, deployment)
 	}
 	return c.options.Store.Fail(ctx, storeFailure(c, deployment, "interrupted_by_restart", deployment.Trigger == domain.AutoRollback))
@@ -34,11 +34,14 @@ func (c *coordinator) reconcileSwitching(ctx context.Context, d domain.Deploymen
 		}
 		var drainedOld *nginx.Upstream
 		if old.ContainerID != "" {
+			c.markPlannedStop(old.ContainerID)
 			drain, drainErr := c.options.Nginx.Drain(ctx, old)
 			if drainErr != nil {
+				c.unmarkPlannedStop(old.ContainerID)
 				return c.options.Store.Fail(ctx, storeFailure(c, d, "drain_failed", d.Trigger == domain.AutoRollback))
 			}
 			if !drain.Completed {
+				c.unmarkPlannedStop(old.ContainerID)
 				switched := c.options.Now()
 				return c.options.Store.Fail(ctx, store.Failure{
 					Transition: store.Transition{DeployID: d.ID, From: domain.Switching, To: domain.Failed, Now: switched},
@@ -49,9 +52,10 @@ func (c *coordinator) reconcileSwitching(ctx context.Context, d domain.Deploymen
 			drainedOld = &old
 		}
 		now := c.options.Now()
+		deadline := now.Add(c.options.Observe)
 		if err := c.options.Store.EnterObservation(ctx, store.Switched{
 			Transition:  store.Transition{DeployID: d.ID, From: domain.Switching, To: domain.Observing, Now: now},
-			ContainerID: valueOrEmpty(d.ContainerID), SwitchedAt: now, ObservationDeadline: now.Add(c.options.Observe),
+			ContainerID: valueOrEmpty(d.ContainerID), SwitchedAt: now, ObservationDeadline: deadline,
 		}, instanceID, c.options.PID); err != nil {
 			return err
 		}
@@ -60,7 +64,12 @@ func (c *coordinator) reconcileSwitching(ctx context.Context, d domain.Deploymen
 			_ = c.options.Sampler.Stop(ctx, drainedOld.ContainerID)
 			_ = c.options.Docker.Remove(ctx, drainedOld.ContainerID, drainedOld.Identity.DeployID)
 		}
+		_ = c.options.Sampler.Start(c.root, identity, *d.ContainerID)
+		c.scheduleObservation(d.Service, d.ID, deadline)
 		return nil
+	}
+	if err != nil && c.bothSlotsUnhealthy(ctx, d) {
+		return c.options.Store.Fail(ctx, storeFailure(c, d, "interrupted_both_slots_unhealthy", true))
 	}
 	if activeErr == nil && active.Identity == identity {
 		if candidate, recoverErr := c.options.Nginx.RecoverChange(ctx, d.Service); recoverErr == nil && candidate.Upstream.Identity == identity {
@@ -70,7 +79,29 @@ func (c *coordinator) reconcileSwitching(ctx context.Context, d domain.Deploymen
 			}
 		}
 	}
+	c.cleanupInterrupted(ctx, d)
 	return c.options.Store.Fail(ctx, storeFailure(c, d, "interrupted_before_reload", d.Trigger == domain.AutoRollback))
+}
+
+func (c *coordinator) bothSlotsUnhealthy(ctx context.Context, d domain.Deployment) bool {
+	if c.options.Docker == nil {
+		return false
+	}
+	managed, err := c.options.Docker.ListManaged(ctx, d.Service)
+	if err != nil {
+		return false
+	}
+	for _, ctr := range managed {
+		if ctr.Running {
+			return false
+		}
+	}
+	if d.ContainerID != nil {
+		if state, inspectErr := c.options.Docker.Inspect(ctx, *d.ContainerID); inspectErr == nil && state.Running {
+			return false
+		}
+	}
+	return true
 }
 func (c *coordinator) reconcileObserving(ctx context.Context, d domain.Deployment, instanceID string) error {
 	if d.ContainerID == nil {
@@ -110,6 +141,10 @@ func (c *coordinator) previousUpstream(ctx context.Context, deployment domain.De
 	if err != nil {
 		return nginx.Upstream{}, err
 	}
+	port := 0
+	if svc, svcErr := c.serviceConfig(deployment.Service); svcErr == nil {
+		port = svc.ContainerPort
+	}
 	for _, container := range managed {
 		if container.Identity.Service != deployment.Service || container.Identity.Slot == deployment.TargetSlot || container.ID == valueOrEmpty(deployment.ContainerID) {
 			continue
@@ -117,7 +152,7 @@ func (c *coordinator) previousUpstream(ctx context.Context, deployment domain.De
 		if container.Address == "" {
 			continue
 		}
-		return nginx.Upstream{Identity: container.Identity, ContainerID: container.ID, Address: container.Address}, nil
+		return nginx.Upstream{Identity: container.Identity, ContainerID: container.ID, Address: containerAddress(container.Address, port)}, nil
 	}
 	return nginx.Upstream{}, nil
 }
@@ -143,6 +178,7 @@ func (c *coordinator) cleanupInterrupted(ctx context.Context, deployment domain.
 		_ = c.options.Targets.Remove(ctx, identity)
 		_ = c.options.Sampler.Stop(ctx, container.ID)
 		if container.Running {
+			c.markPlannedStop(container.ID)
 			_ = c.options.Docker.SignalTERM(ctx, container.ID)
 			_, _ = c.options.Docker.WaitExited(ctx, container.ID)
 		}

@@ -8,7 +8,9 @@ import math
 import sys
 from pathlib import Path
 from urllib.parse import urlencode
-from urllib.request import Request, urlopen
+from urllib.request import ProxyHandler, Request, build_opener
+
+_DIRECT_OPENER = build_opener(ProxyHandler({}))
 
 
 DATASOURCE_UID = "deploypulse-prometheus"
@@ -26,7 +28,7 @@ def get_json(base, path, authorization=None, body=None):
         headers["Content-Type"] = "application/json"
         data = json.dumps(body).encode("utf-8")
     request = Request(base.rstrip("/") + path, headers=headers, data=data)
-    with urlopen(request, timeout=15) as response:
+    with _DIRECT_OPENER.open(request, timeout=15) as response:
         return json.load(response)
 
 

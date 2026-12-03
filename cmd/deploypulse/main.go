@@ -110,7 +110,7 @@ func runDeploy(api client.Client, args []string, jsonOutput bool, stdout, stderr
 	if err != nil {
 		return clientError(stderr, err)
 	}
-	return printValue(stdout, jsonOutput, response, deploymentTable(response.Deployment))
+	return printValue(stdout, jsonOutput, response, admissionTable(response))
 }
 
 func runStatus(api client.Client, args []string, jsonOutput bool, stdout, stderr io.Writer) int {
@@ -159,7 +159,7 @@ func runRollback(api client.Client, args []string, jsonOutput bool, stdout, stde
 	if err != nil {
 		return clientError(stderr, err)
 	}
-	return printValue(stdout, jsonOutput, response, deploymentTable(response.Deployment))
+	return printValue(stdout, jsonOutput, response, admissionTable(response))
 }
 
 func runUnlock(api client.Client, args []string, jsonOutput bool, stdout, stderr io.Writer) int {
@@ -244,6 +244,15 @@ func commandError(stderr io.Writer, err error) int {
 
 func writeCLIError(stderr io.Writer, err error) {
 	_, _ = fmt.Fprintln(stderr, err)
+}
+
+func admissionTable(value wire.AdmissionResponse) string {
+	outcome := value.Outcome
+	if outcome == "" {
+		outcome = "accepted"
+	}
+	d := value.Deployment
+	return fmt.Sprintf("ID\tSERVICE\tVERSION\tSTATUS\tOUTCOME\tTRIGGER\tSLOT\n%s\t%s\t%s\t%s\t%s\t%s\t%s\n", d.ID, d.Service, d.Version, d.Status, outcome, d.TriggerType, d.TargetSlot)
 }
 
 func deploymentTable(value wire.Deployment) string {

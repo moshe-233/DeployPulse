@@ -26,10 +26,14 @@ func (policy) Evaluate(in Input) (Decision, error) {
 		return Decision{}, fmt.Errorf("%w: invalid event source", domain.ErrInvalidInput)
 	}
 	if in.Deployment.State == domain.Succeeded || in.Deployment.State == domain.Failed {
-		if !in.Event.Firing || in.Deployment.SwitchedAt == nil || in.Event.StartsAt.Before(*in.Deployment.SwitchedAt) {
-			return Decision{Disposition: domain.Ignored, DedupKey: PostObservationKey(in), Reason: "outside_post_observation"}, nil
+		key := PostObservationKey(in)
+		if in.Deployment.State == domain.Failed && in.Deployment.ErrorReason == "drain_timeout_in_flight" {
+			key = UnobservedActiveKey(in)
 		}
-		return Decision{Disposition: domain.Accepted, DedupKey: PostObservationKey(in), Reason: "terminal_state"}, nil
+		if !in.Event.Firing || in.Deployment.SwitchedAt == nil || in.Event.StartsAt.Before(*in.Deployment.SwitchedAt) {
+			return Decision{Disposition: domain.Ignored, DedupKey: key, Reason: "outside_post_observation"}, nil
+		}
+		return Decision{Disposition: domain.Accepted, DedupKey: key, Reason: "terminal_state"}, nil
 	}
 	key := observationKey(in)
 	if in.Deployment.State != domain.Observing || !in.Event.Firing {
@@ -41,6 +45,10 @@ func (policy) Evaluate(in Input) (Decision, error) {
 	d := Decision{Disposition: domain.Accepted, DedupKey: key, CountFailure: true, Reason: "observation_fault"}
 	if in.Deployment.Trigger == domain.AutoRollback || in.Deployment.Trigger == domain.ManualRollback {
 		d.OpenCircuit = in.Deployment.Trigger == domain.AutoRollback
+		return d, nil
+	}
+	if in.FailureThreshold > 0 && in.Service.ConsecutiveFailures+1 >= in.FailureThreshold {
+		d.OpenCircuit = true
 		return d, nil
 	}
 	if in.Service.Stable == nil || !in.StableImageVerified {
@@ -70,4 +78,9 @@ func PostObservationKey(in Input) string {
 	raw, _ := json.Marshal([]any{in.Event.Source, in.Event.ProviderKey, in.Event.StartsAt.UTC().Format(time.RFC3339Nano)})
 	sum := sha256.Sum256(raw)
 	return fmt.Sprintf("incident:v1:%s:%s:%s:%s:post:%s", in.Deployment.Service, in.Deployment.ID, in.Deployment.Artifact.Version, in.Deployment.TargetSlot, hex.EncodeToString(sum[:]))
+}
+func UnobservedActiveKey(in Input) string {
+	raw, _ := json.Marshal([]any{in.Event.Source, in.Event.ProviderKey, in.Event.StartsAt.UTC().Format(time.RFC3339Nano)})
+	sum := sha256.Sum256(raw)
+	return fmt.Sprintf("incident:v1:%s:%s:%s:%s:unobserved:%s", in.Deployment.Service, in.Deployment.ID, in.Deployment.Artifact.Version, in.Deployment.TargetSlot, hex.EncodeToString(sum[:]))
 }

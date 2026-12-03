@@ -261,7 +261,7 @@ func (w *targetWriter) atomicWrite(path string, data []byte) error {
 			_ = os.Remove(tempPath)
 		}
 	}()
-	if err := file.Chmod(0o600); err != nil {
+	if err := file.Chmod(0o644); err != nil {
 		return fmt.Errorf("set target temporary permissions: %w", err)
 	}
 	written, err := file.Write(data)

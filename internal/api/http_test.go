@@ -355,6 +355,7 @@ type apiFake struct {
 	lastIntent  domain.Intent
 	deployment  domain.Deployment
 	statusErr   error
+	submitErr   error
 }
 
 func (f *apiFake) Submit(_ context.Context, intent domain.Intent) (domain.Deployment, domain.Disposition, error) {
@@ -362,6 +363,9 @@ func (f *apiFake) Submit(_ context.Context, intent domain.Intent) (domain.Deploy
 	defer f.mu.Unlock()
 	f.submitCalls++
 	f.lastIntent = intent
+	if f.submitErr != nil {
+		return domain.Deployment{}, "", f.submitErr
+	}
 	if f.deployment.ID == "" {
 		f.deployment = testDeployment()
 	}
@@ -434,5 +438,38 @@ func testDeployment() domain.Deployment {
 		ID: "d_11111111111111111111111111111111", Service: "demo", Trigger: domain.CLI,
 		Artifact: domain.Artifact{Version: "v1.2.3"}, TargetSlot: domain.Blue, State: domain.Pending,
 		CreatedAt: time.Date(2026, 11, 27, 0, 0, 0, 0, time.UTC), UpdatedAt: time.Date(2026, 11, 27, 0, 0, 0, 0, time.UTC),
+	}
+}
+
+func TestDynamicMetricsFuncAndRejectionHook(t *testing.T) {
+	fake := &apiFake{submitErr: domain.ErrCircuitOpen}
+	var rejectedService, rejectedReason string
+	server := newTestServer(t, fake, HTTPOptions{
+		AllowedCIDRs: []string{"172.30.0.0/24"},
+		MetricsFunc: func(context.Context) string {
+			return "deploypulse_circuit_open{service=\"demo\"} 1\n"
+		},
+		OnRejection: func(service, reason string) {
+			rejectedService = service
+			rejectedReason = reason
+		},
+	})
+
+	req := httptest.NewRequest(http.MethodPost, "/v1/services/demo/deployments", strings.NewReader(`{"version":"v1"}`))
+	res := httptest.NewRecorder()
+	server.ManagementHandler().ServeHTTP(res, req)
+	if res.Code != http.StatusLocked {
+		t.Fatalf("status = %d, want 423", res.Code)
+	}
+	if rejectedService != "demo" || rejectedReason != "circuit_open" {
+		t.Fatalf("rejection = (%q, %q), want (demo, circuit_open)", rejectedService, rejectedReason)
+	}
+
+	metricsReq := httptest.NewRequest(http.MethodGet, "/metrics", nil)
+	metricsReq.RemoteAddr = "172.30.0.10:12345"
+	metricsRes := httptest.NewRecorder()
+	server.WebhookHandler().ServeHTTP(metricsRes, metricsReq)
+	if metricsRes.Code != http.StatusOK || !strings.Contains(metricsRes.Body.String(), `deploypulse_circuit_open{service="demo"} 1`) {
+		t.Fatalf("metrics = %d %q", metricsRes.Code, metricsRes.Body.String())
 	}
 }
