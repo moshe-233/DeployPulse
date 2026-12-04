@@ -903,11 +903,12 @@ func (db *DB) CommitFault(ctx context.Context, commit FaultCommit) (result Fault
 			}
 			failures++
 		}
-		opened := deployment.Trigger == domain.AutoRollback || failures >= commit.FailureThreshold || service.Stable == nil
 		cooldown := false
 		if service.LastRollbackAt != nil && commit.Cooldown > 0 && transition.Now.Sub(*service.LastRollbackAt) < commit.Cooldown {
 			cooldown = true
 		}
+		opened := deployment.Trigger == domain.AutoRollback || failures >= commit.FailureThreshold || service.Stable == nil ||
+			(!cooldown && (deployment.Trigger == domain.CLI || deployment.Trigger == domain.Webhook) && !commit.StableImageVerified)
 		canRollback := commit.Rollback != nil && !opened && !cooldown &&
 			(deployment.Trigger == domain.CLI || deployment.Trigger == domain.Webhook) &&
 			service.Stable != nil && commit.StableImageVerified

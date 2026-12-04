@@ -1317,3 +1317,39 @@ func requireTransactionError(t *testing.T, err, want error) {
 		t.Fatalf("error = %v, want %v", err, want)
 	}
 }
+
+func TestCommitFaultOpensCircuitWhenStableImageUnverified(t *testing.T) {
+	db, ctx, now := newTransactionTestDB(t)
+	digest := "sha256:" + strings.Repeat("a", 64)
+	seedCompletedDeployment(t, db, "stable", "app", "stable", "app:stable", digest, now.Add(-2*time.Minute))
+	execTransactionFixture(t, db, `
+		UPDATE services SET active_slot = 'blue', stable_deploy_id = 'stable',
+			stable_version = 'stable', stable_image_tag = 'app:stable',
+			stable_image_sha256 = ? WHERE name = 'app'`, digest)
+	seedTransactionDeployment(t, db, "observing", "app", domain.Observing, now)
+	seedTransactionLock(t, db, "app", "observing", now)
+
+	incident := incidentFor("observing", now)
+	commit := faultCommitFor(incident, now)
+	commit.StableImageVerified = false
+	commit.Rollback = nil
+
+	result, err := db.CommitFault(ctx, commit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Disposition != domain.Accepted || result.Rollback != nil || !result.Opened {
+		t.Fatalf("unverified stable fault result = %+v, want Accepted Opened=true Rollback=nil", result)
+	}
+	var circuit domain.Circuit
+	var openedAt sql.NullInt64
+	var lockCount int
+	if err := db.readDB.QueryRowContext(ctx, `
+		SELECT circuit_state, circuit_opened_at, (SELECT count(*) FROM service_locks WHERE service_name = 'app')
+		FROM services WHERE name = 'app'`).Scan(&circuit, &openedAt, &lockCount); err != nil {
+		t.Fatal(err)
+	}
+	if circuit != domain.Open || !openedAt.Valid || lockCount != 0 {
+		t.Fatalf("state = (%s, opened=%v, locks=%d), want OPEN with non-null circuit_opened_at and 0 locks", circuit, openedAt, lockCount)
+	}
+}

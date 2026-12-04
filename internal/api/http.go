@@ -440,6 +440,14 @@ func (s *Server) handleAlert(r *http.Request, index int, alert wire.Alert) (wire
 		Source: domain.Alertmanager, StartsAt: started.UTC(), ReceivedAt: s.options.Now(), ProviderKey: alert.Fingerprint, Firing: true,
 	})
 	if err != nil {
+		if errors.Is(err, domain.ErrNotFound) {
+			result.Outcome, result.Reason = string(domain.Ignored), "unknown_deployment"
+			return result, nil
+		}
+		if errors.Is(err, domain.ErrInvalidInput) {
+			result.Outcome, result.Reason = string(domain.Ignored), "identity_mismatch"
+			return result, nil
+		}
 		return result, err
 	}
 	result.Outcome, result.Reason = string(eventResult.Disposition), eventResult.Reason

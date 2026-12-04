@@ -103,6 +103,24 @@ func TestDispatchDockerEventPropagatesCoordinatorError(t *testing.T) {
 	}
 }
 
+func TestDispatchDockerEventIgnoresUntrackedDeployment(t *testing.T) {
+	coordinator := &eventCoordinatorFake{err: domain.ErrNotFound}
+	event := docker.Event{
+		ContainerID: "container-stale",
+		Action:      "die",
+		At:          time.Date(2026, 12, 4, 0, 0, 0, 0, time.UTC),
+		Labels: map[string]string{
+			"deploypulse.service":   "demo",
+			"deploypulse.deploy_id": "d_00000000000000000000000000000000",
+			"deploypulse.version":   "v-old",
+			"deploypulse.slot":      "blue",
+		},
+	}
+	if err := dispatchDockerEvent(context.Background(), coordinator, event); err != nil {
+		t.Fatalf("dispatchDockerEvent(ErrNotFound) = %v, want nil (ignore untracked container event)", err)
+	}
+}
+
 func TestLockFileIsCreatedWithPrivatePermissions(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "deploypulsed.lock")
 	lock, err := acquireProcessLock(path)

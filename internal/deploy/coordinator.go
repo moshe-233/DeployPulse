@@ -218,10 +218,6 @@ func (c *coordinator) ManualRollback(ctx context.Context, service string) (domai
 	if err != nil {
 		return domain.Deployment{}, err
 	}
-	verified, err := c.options.Docker.InspectImage(ctx, previous.Artifact.ImageTag)
-	if err != nil || verified.ImageSHA256 != previous.Artifact.ImageSHA256 {
-		return domain.Deployment{}, fmt.Errorf("%w: stable image digest mismatch", domain.ErrConflict)
-	}
 	target := domain.Blue
 	if status.Service.ActiveSlot != nil && *status.Service.ActiveSlot == domain.Blue {
 		target = domain.Green
@@ -447,7 +443,7 @@ func (c *coordinator) execute(ctx context.Context, deployment domain.Deployment)
 		if !drain.Completed {
 			c.unmarkPlannedStop(old.ContainerID)
 			switched := c.options.Now()
-			return c.options.Store.Fail(ctx, store.Failure{Transition: store.Transition{DeployID: deployment.ID, From: domain.Switching, To: domain.Failed, Now: switched}, Reason: "drain_timeout_in_flight", ActiveSlot: &deployment.TargetSlot, SwitchedAt: &switched, FailureThreshold: c.options.FailureLimit})
+			return c.options.Store.Fail(ctx, store.Failure{Transition: store.Transition{DeployID: deployment.ID, From: domain.Switching, To: domain.Failed, Now: switched}, Reason: "drain_timeout_in_flight", ActiveSlot: &deployment.TargetSlot, SwitchedAt: &switched, FailureThreshold: c.options.FailureLimit, ForceOpen: deployment.Trigger == domain.AutoRollback})
 		}
 		drainedOld = &old
 	}
@@ -641,6 +637,10 @@ func (c *coordinator) HandleEvent(ctx context.Context, event domain.Event) (doma
 	queue := c.serviceQueue(event.Identity.Service)
 	queue.Lock()
 	defer queue.Unlock()
+	return c.handleEventLocked(ctx, event)
+}
+
+func (c *coordinator) handleEventLocked(ctx context.Context, event domain.Event) (domain.EventResult, error) {
 	if event.Source == domain.DockerDie && c.isPlannedStop(event.ContainerID) {
 		return domain.EventResult{Disposition: domain.Ignored, Reason: "planned_shutdown"}, nil
 	}
@@ -652,7 +652,13 @@ func (c *coordinator) HandleEvent(ctx context.Context, event domain.Event) (doma
 	if err != nil {
 		return domain.EventResult{}, err
 	}
-	decision, err := c.options.Policy.Evaluate(rollback.Input{Deployment: deployment, Service: serviceStatus.Service, Event: event, Now: c.options.Now(), Cooldown: c.options.Cooldown, FailureThreshold: c.options.FailureLimit, StableImageVerified: serviceStatus.Service.Stable != nil})
+	stableImageVerified := false
+	if serviceStatus.Service.Stable != nil && deployment.State == domain.Observing &&
+		(deployment.Trigger == domain.CLI || deployment.Trigger == domain.Webhook) {
+		verified, verifyErr := c.options.Docker.InspectImage(ctx, serviceStatus.Service.Stable.Artifact.ImageTag)
+		stableImageVerified = verifyErr == nil && verified.ImageSHA256 == serviceStatus.Service.Stable.Artifact.ImageSHA256
+	}
+	decision, err := c.options.Policy.Evaluate(rollback.Input{Deployment: deployment, Service: serviceStatus.Service, Event: event, Now: c.options.Now(), Cooldown: c.options.Cooldown, FailureThreshold: c.options.FailureLimit, StableImageVerified: stableImageVerified})
 	if err != nil {
 		return domain.EventResult{}, err
 	}
@@ -660,8 +666,14 @@ func (c *coordinator) HandleEvent(ctx context.Context, event domain.Event) (doma
 		if decision.Disposition == domain.Accepted &&
 			(deployment.State == domain.Succeeded || deployment.State == domain.Failed) {
 			phase := "post_observation"
+			dedupKey := rollback.PostObservationKey(rollback.Input{Deployment: deployment, Event: event})
 			if deployment.State == domain.Failed && deployment.ErrorReason == "drain_timeout_in_flight" {
 				phase = "unobserved_active"
+				dedupKey = rollback.UnobservedActiveKey(rollback.Input{Deployment: deployment, Event: event})
+			}
+			existingID := c.incidentFor(event, dedupKey, decision.Reason).ID
+			if _, lookupErr := c.options.Store.Incident(ctx, existingID); lookupErr == nil {
+				return domain.EventResult{Disposition: domain.Duplicate, Reason: decision.Reason, IncidentID: existingID}, nil
 			}
 			incident, evidenceErr := c.persistIncident(ctx, deployment, event, decision, phase)
 			if evidenceErr != nil {
@@ -672,21 +684,20 @@ func (c *coordinator) HandleEvent(ctx context.Context, event domain.Event) (doma
 		}
 		return domain.EventResult{Disposition: decision.Disposition, Reason: decision.Reason}, nil
 	}
+	existingObsID := c.incidentFor(event, decision.DedupKey, decision.Reason).ID
+	if _, lookupErr := c.options.Store.Incident(ctx, existingObsID); lookupErr == nil {
+		return domain.EventResult{Disposition: domain.Duplicate, Reason: decision.Reason, IncidentID: existingObsID}, nil
+	}
 	evidence, err := c.persistIncident(ctx, deployment, event, decision, "observation")
 	if err != nil {
 		return domain.EventResult{}, err
 	}
 	var rollbackDeployment *domain.Deployment
-	stableImageVerified := false
-	if decision.CreateRollback && serviceStatus.Service.Stable != nil {
+	if decision.CreateRollback && serviceStatus.Service.Stable != nil && stableImageVerified {
 		rbID := deploymentID(deployment.Service, serviceStatus.Service.Stable.Artifact.Version, domain.AutoRollback, c.options.Now())
 		of := deployment.ID
-		verified, verifyErr := c.options.Docker.InspectImage(ctx, serviceStatus.Service.Stable.Artifact.ImageTag)
-		stableImageVerified = verifyErr == nil && verified.ImageSHA256 == serviceStatus.Service.Stable.Artifact.ImageSHA256
-		if stableImageVerified {
-			rb := domain.Deployment{ID: rbID, Service: deployment.Service, Trigger: domain.AutoRollback, Artifact: serviceStatus.Service.Stable.Artifact, TargetSlot: oppositeSlot(deployment.TargetSlot), RollbackOf: &of}
-			rollbackDeployment = &rb
-		}
+		rb := domain.Deployment{ID: rbID, Service: deployment.Service, Trigger: domain.AutoRollback, Artifact: serviceStatus.Service.Stable.Artifact, TargetSlot: oppositeSlot(deployment.TargetSlot), RollbackOf: &of}
+		rollbackDeployment = &rb
 	}
 	result, err := c.options.Store.CommitFault(ctx, store.FaultCommit{Transition: store.Transition{DeployID: deployment.ID, From: domain.Observing, To: domain.Failed, Now: c.options.Now()}, Incident: evidence, ExpectedStable: serviceStatus.Service.Stable, StableImageVerified: stableImageVerified, Cooldown: c.options.Cooldown, FailureThreshold: c.options.FailureLimit, Rollback: rollbackDeployment, InstanceID: c.options.InstanceID, PID: c.options.PID, LockExpiresAt: c.options.Now().Add(c.options.LockTTL)})
 	if err != nil {

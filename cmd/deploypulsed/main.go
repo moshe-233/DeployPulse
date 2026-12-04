@@ -416,6 +416,10 @@ func dispatchDockerEvent(ctx context.Context, coordinator deploy.Coordinator, ev
 		Identity: identity, Source: source, StartsAt: event.At, ReceivedAt: time.Now().UTC(),
 		ProviderKey: event.ContainerID + ":" + event.At.UTC().Format(time.RFC3339Nano), ContainerID: event.ContainerID, Firing: true,
 	})
+	if errors.Is(err, domain.ErrNotFound) {
+		slog.Warn("ignore_untracked_docker_event", "container_id", event.ContainerID, "deploy_id", identity.DeployID, "action", event.Action)
+		return nil
+	}
 	return err
 }
 

@@ -113,7 +113,18 @@ func (c *coordinator) reconcileObserving(ctx context.Context, d domain.Deploymen
 		if d.ObservationDeadline != nil && !eventAt.Before(*d.ObservationDeadline) {
 			eventAt = d.ObservationDeadline.Add(-time.Nanosecond)
 		}
-		_, err = c.HandleEvent(ctx, domain.Event{Identity: domain.Identity{Service: d.Service, DeployID: d.ID, Version: d.Artifact.Version, Slot: d.TargetSlot}, Source: domain.DockerDie, ContainerID: *d.ContainerID, StartsAt: eventAt, ReceivedAt: c.options.Now(), Firing: true})
+		if d.SwitchedAt != nil && eventAt.Before(*d.SwitchedAt) {
+			eventAt = *d.SwitchedAt
+		}
+		_, err = c.handleEventLocked(ctx, domain.Event{
+			Identity:    domain.Identity{Service: d.Service, DeployID: d.ID, Version: d.Artifact.Version, Slot: d.TargetSlot},
+			Source:      domain.DockerDie,
+			ContainerID: *d.ContainerID,
+			ProviderKey: *d.ContainerID + ":startup-reconcile",
+			StartsAt:    eventAt,
+			ReceivedAt:  eventAt,
+			Firing:      true,
+		})
 		return err
 	}
 	traffic, trafficErr := c.options.Nginx.ObserveTraffic(ctx, d.Service)
