@@ -2,6 +2,15 @@
 
 All notable changes to DeployPulse are documented in this file.
 
+## [v1.0.1] - 2026-12-04
+
+### Fixed
+- **GitHub Actions CI (`.github/workflows/ci.yml`)**: Switched CI Python provisioning to `astral-sh/setup-uv` with managed Python 3.12 (`UV_PYTHON_PREFERENCE=only-managed`) so contract validation runs with bundled SQLite `>= 3.51.3` on Ubuntu 24.04 runners.
+
+### Changed
+- **GitHub Actions CI (`.github/workflows/ci.yml`)**: Upgraded `actions/checkout@v7`, `actions/setup-go@v7`, and `astral-sh/setup-uv@v10.4.2` to native Node.js 24 runtimes, eliminating Node.js 20 deprecation warnings.
+- **SDLC Stage Closeout (`README.md`)**: Closed Stage 5 (Release & Delivery) and advanced the repository stage indicator to Stage 6 (Operations & Maintenance).
+
 ## [v1.0.0] - 2026-12-04
 
 ### Added
