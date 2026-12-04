@@ -1,5 +1,5 @@
 SHELL := /usr/bin/env bash
-.PHONY: build vet test race thin-client-check hooks-test infra-test validate-contracts docker-integration image-verify compose-up compose-down bench drill drill-matrix clean
+.PHONY: build vet test race thin-client-check hooks-test infra-test validate-contracts verify-local docker-integration image-verify compose-up compose-down bench drill drill-matrix clean
 
 GO ?= go
 PYTHON ?= python3
@@ -54,6 +54,8 @@ validate-contracts:
 	"$(VALIDATION_VENV)/bin/python" scripts/validate_contracts.py
 	"$(VALIDATION_VENV)/bin/python" -m unittest discover -s contracts/tests -v
 	$(PYTHON) scripts/generate_wire.py --check
+
+verify-local: vet build thin-client-check race hooks-test validate-contracts infra-test clean
 
 docker-integration:
 	DEPLOYPULSE_DOCKER_INTEGRATION=1 $(GO) test -v -race -count=1 -tags=docker_integration ./internal/docker/...
