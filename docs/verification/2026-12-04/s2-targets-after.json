@@ -1,0 +1,13 @@
+[
+  {
+    "targets": [
+      "172.30.0.6:8080"
+    ],
+    "labels": {
+      "service": "demo",
+      "deploy_id": "d_c48a5322b71bbaedb9657bd8fa645d52",
+      "version": "v3",
+      "slot": "blue"
+    }
+  }
+]

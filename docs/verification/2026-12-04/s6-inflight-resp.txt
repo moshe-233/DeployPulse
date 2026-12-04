@@ -1,0 +1,3 @@
+{"service":"demo","version":"v-s6-base","slot":"green","fault_mode":"none"}
+
+200

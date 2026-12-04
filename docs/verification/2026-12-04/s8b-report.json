@@ -1,0 +1,48 @@
+{
+  "schema_version": 1,
+  "id": "r_8c789f4fd6f5787f774f1f1271f3221c",
+  "identity": {
+    "service": "demo",
+    "deploy_id": "d_a96ec90539a45b6abdb2025b93c2aa0b",
+    "version": "v-s8b",
+    "slot": "blue"
+  },
+  "trigger_source": "docker_die",
+  "dedup_key": "incident:v1:demo:d_a96ec90539a45b6abdb2025b93c2aa0b:v-s8b:blue:observation",
+  "summary": "observation_fault",
+  "created_at": "2026-12-04T02:16:32.745964672Z",
+  "event_received_at": "2026-12-04T02:16:32.727503627Z",
+  "event_started_at": "2026-12-04T02:16:32.727332236Z",
+  "phase": "observation",
+  "inspect": {
+    "status": "available",
+    "value": {
+      "oom_killed": false,
+      "exit_code": 137,
+      "container_id": "2e035dc421a0c5c65071c204a162b6183b704846353c58dbde29500476a149ef"
+    }
+  },
+  "logs": {
+    "status": "available",
+    "value": [
+      "{\"time\":\"2026-12-04T02:16:31.826349339Z\",\"level\":\"INFO\",\"msg\":\"server_start\",\"address\":\"[::]:8080\"}"
+    ]
+  },
+  "current_cgroup": {
+    "status": "unavailable",
+    "unavailable_reason": "cgroup_sample_unavailable"
+  },
+  "samples": {
+    "sample_interval_ms": 5000,
+    "frames_captured": 0,
+    "last_sample_at": null,
+    "unavailable_reason": "container_exited_before_first_sample",
+    "frames": []
+  },
+  "traffic": {
+    "traffic_observed": false,
+    "p99_seconds": null
+  },
+  "tcp_view": "container_network_namespace",
+  "report_base_path": "reports/r_8c789f4fd6f5787f774f1f1271f3221c"
+}

@@ -1,0 +1,197 @@
+{
+  "schema_version": 1,
+  "id": "r_0cb225f0118e7f5b704ab772a39c045d",
+  "identity": {
+    "service": "demo",
+    "deploy_id": "d_044b43078f59d950560e16f5f2ef041b",
+    "version": "v-s7c",
+    "slot": "blue"
+  },
+  "trigger_source": "docker_die",
+  "dedup_key": "incident:v1:demo:d_044b43078f59d950560e16f5f2ef041b:v-s7c:blue:observation",
+  "summary": "observation_fault",
+  "created_at": "2026-12-04T02:16:12.159913563Z",
+  "event_received_at": "2026-12-04T02:16:12.143748908Z",
+  "event_started_at": "2026-12-04T02:16:12.143574207Z",
+  "phase": "observation",
+  "inspect": {
+    "status": "available",
+    "value": {
+      "oom_killed": false,
+      "exit_code": 137,
+      "container_id": "976c440dccb2c33f71a9cc88c9b75a8403497ad08deaefa7feefc52b66329b91"
+    }
+  },
+  "logs": {
+    "status": "available",
+    "value": [
+      "{\"time\":\"2026-12-04T02:16:07.973637459Z\",\"level\":\"INFO\",\"msg\":\"server_start\",\"address\":\"[::]:8080\"}"
+    ]
+  },
+  "current_cgroup": {
+    "status": "unavailable",
+    "unavailable_reason": "cgroup_sample_unavailable"
+  },
+  "samples": {
+    "sample_interval_ms": 1000,
+    "frames_captured": 4,
+    "last_sample_at": "2026-12-04T02:16:11.976534325Z",
+    "unavailable_reason": null,
+    "frames": [
+      {
+        "at": "2026-12-04T02:16:08.976698404Z",
+        "cpu_usage_ns": {
+          "status": "available",
+          "value": 47402000
+        },
+        "memory_bytes": {
+          "status": "available",
+          "value": 5201920
+        },
+        "swap_bytes": {
+          "status": "unavailable",
+          "unavailable_reason": "absolute cgroup path rejected"
+        },
+        "fd_count": {
+          "status": "unavailable",
+          "unavailable_reason": "open /proc/335335/fd: permission denied"
+        },
+        "tcp_netns": {
+          "status": "available",
+          "value": {
+            "established": 0
+          }
+        },
+        "memory_events": {
+          "status": "unavailable",
+          "unavailable_reason": "absolute cgroup path rejected"
+        },
+        "memory_events_local": {
+          "status": "unavailable",
+          "unavailable_reason": "absolute cgroup path rejected"
+        },
+        "memory_limit": {
+          "status": "unavailable",
+          "unavailable_reason": "absolute cgroup path rejected"
+        }
+      },
+      {
+        "at": "2026-12-04T02:16:09.976939759Z",
+        "cpu_usage_ns": {
+          "status": "available",
+          "value": 47402000
+        },
+        "memory_bytes": {
+          "status": "available",
+          "value": 5193728
+        },
+        "swap_bytes": {
+          "status": "unavailable",
+          "unavailable_reason": "absolute cgroup path rejected"
+        },
+        "fd_count": {
+          "status": "unavailable",
+          "unavailable_reason": "open /proc/335335/fd: permission denied"
+        },
+        "tcp_netns": {
+          "status": "available",
+          "value": {
+            "established": 0
+          }
+        },
+        "memory_events": {
+          "status": "unavailable",
+          "unavailable_reason": "absolute cgroup path rejected"
+        },
+        "memory_events_local": {
+          "status": "unavailable",
+          "unavailable_reason": "absolute cgroup path rejected"
+        },
+        "memory_limit": {
+          "status": "unavailable",
+          "unavailable_reason": "absolute cgroup path rejected"
+        }
+      },
+      {
+        "at": "2026-12-04T02:16:10.976689488Z",
+        "cpu_usage_ns": {
+          "status": "available",
+          "value": 47402000
+        },
+        "memory_bytes": {
+          "status": "available",
+          "value": 5193728
+        },
+        "swap_bytes": {
+          "status": "unavailable",
+          "unavailable_reason": "absolute cgroup path rejected"
+        },
+        "fd_count": {
+          "status": "unavailable",
+          "unavailable_reason": "open /proc/335335/fd: permission denied"
+        },
+        "tcp_netns": {
+          "status": "available",
+          "value": {
+            "established": 0
+          }
+        },
+        "memory_events": {
+          "status": "unavailable",
+          "unavailable_reason": "absolute cgroup path rejected"
+        },
+        "memory_events_local": {
+          "status": "unavailable",
+          "unavailable_reason": "absolute cgroup path rejected"
+        },
+        "memory_limit": {
+          "status": "unavailable",
+          "unavailable_reason": "absolute cgroup path rejected"
+        }
+      },
+      {
+        "at": "2026-12-04T02:16:11.976534325Z",
+        "cpu_usage_ns": {
+          "status": "available",
+          "value": 47711000
+        },
+        "memory_bytes": {
+          "status": "available",
+          "value": 5722112
+        },
+        "swap_bytes": {
+          "status": "unavailable",
+          "unavailable_reason": "absolute cgroup path rejected"
+        },
+        "fd_count": {
+          "status": "unavailable",
+          "unavailable_reason": "open /proc/335335/fd: permission denied"
+        },
+        "tcp_netns": {
+          "status": "available",
+          "value": {
+            "established": 0
+          }
+        },
+        "memory_events": {
+          "status": "unavailable",
+          "unavailable_reason": "absolute cgroup path rejected"
+        },
+        "memory_events_local": {
+          "status": "unavailable",
+          "unavailable_reason": "absolute cgroup path rejected"
+        },
+        "memory_limit": {
+          "status": "unavailable",
+          "unavailable_reason": "absolute cgroup path rejected"
+        }
+      }
+    ]
+  },
+  "traffic": {
+    "traffic_observed": false,
+    "p99_seconds": null
+  },
+  "tcp_view": "container_network_namespace",
+  "report_base_path": "reports/r_0cb225f0118e7f5b704ab772a39c045d"
+}

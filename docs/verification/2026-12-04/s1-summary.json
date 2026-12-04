@@ -1,0 +1,76 @@
+{
+  "passed": true,
+  "failures": [],
+  "config": {
+    "url": "http://127.0.0.1:8080/api/ping",
+    "host_header": "demo",
+    "concurrency": 50,
+    "duration_seconds": 65.0,
+    "min_requests": 5000,
+    "slow_ratio": 0.12,
+    "slow_delay_ms": 2000,
+    "slow_path": "/api/slow",
+    "min_switches": 2,
+    "expected_versions": [
+      "v1",
+      "v2",
+      "v3"
+    ]
+  },
+  "metrics": {
+    "total_requests": 29167,
+    "http_200": 29167,
+    "http_502": 0,
+    "non_200": 0,
+    "conn_error": 0,
+    "timeout": 0,
+    "slow_requests": 3500,
+    "unexpected_versions": 0,
+    "elapsed_seconds": 141.068,
+    "actual_slow_ratio": 0.12,
+    "p99_latency_ms": 2002.962,
+    "observed_versions": {
+      "v1": 1667,
+      "v2": 14583,
+      "v3": 12917
+    },
+    "observed_distinct_identities": [
+      {
+        "version": "v1",
+        "slot": "blue",
+        "deploy_id": "d_3710829affd3f1827508e2c9e2a73788"
+      },
+      {
+        "version": "v2",
+        "slot": "green",
+        "deploy_id": "d_801b133eb60aa00235803f86f9717474"
+      },
+      {
+        "version": "v3",
+        "slot": "blue",
+        "deploy_id": "d_c48a5322b71bbaedb9657bd8fa645d52"
+      }
+    ],
+    "observed_switches": 2
+  },
+  "switches": [
+    {
+      "version": "v2",
+      "started_at": 1796351229.1030786,
+      "admit_http": 202,
+      "deploy_id": "d_801b133eb60aa00235803f86f9717474",
+      "succeeded": true,
+      "detail": "SUCCEEDED",
+      "finished_at": 1796351296.3412473
+    },
+    {
+      "version": "v3",
+      "started_at": 1796351301.3438857,
+      "admit_http": 202,
+      "deploy_id": "d_c48a5322b71bbaedb9657bd8fa645d52",
+      "succeeded": true,
+      "detail": "SUCCEEDED",
+      "finished_at": 1796351366.5933182
+    }
+  ]
+}

@@ -1,0 +1,12 @@
+{
+  "exit_code": 1,
+  "sha_before": "c9f8825cc9660823bc622078665c797f4076a236cefbb6e0e387b2d3a68dc995",
+  "sha_after": "c9f8825cc9660823bc622078665c797f4076a236cefbb6e0e387b2d3a68dc995",
+  "workers_unchanged": true,
+  "probe_after": {
+    "service": "demo",
+    "version": "v-g1-base",
+    "slot": "blue",
+    "fault_mode": "none"
+  }
+}

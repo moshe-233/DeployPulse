@@ -1,0 +1,48 @@
+{
+  "schema_version": 1,
+  "id": "r_a9cf913441ac6b5724eb754b120e7476",
+  "identity": {
+    "service": "demo",
+    "deploy_id": "d_5dd6827b7ca9c1198a5b78be02ca60c8",
+    "version": "v-s6-new",
+    "slot": "blue"
+  },
+  "trigger_source": "alertmanager",
+  "dedup_key": "incident:v1:demo:d_5dd6827b7ca9c1198a5b78be02ca60c8:v-s6-new:blue:unobserved:adb86d5099f1b35d8a14098e713b314dd8b7a923bd93c5d626dae97dc3df7335",
+  "summary": "terminal_state",
+  "created_at": "2026-12-04T02:14:41.78861568Z",
+  "event_received_at": "2026-12-04T02:14:41.78671436Z",
+  "event_started_at": "2026-12-04T02:14:44.821Z",
+  "phase": "unobserved_active",
+  "inspect": {
+    "status": "available",
+    "value": {
+      "oom_killed": false,
+      "exit_code": 0,
+      "container_id": "289f60b5fe898749c6eb3609fbba9eead6c9baaf7051015011330700a64ebe66"
+    }
+  },
+  "logs": {
+    "status": "available",
+    "value": [
+      "{\"time\":\"2026-12-04T02:14:23.88171564Z\",\"level\":\"INFO\",\"msg\":\"server_start\",\"address\":\"[::]:8080\"}"
+    ]
+  },
+  "current_cgroup": {
+    "status": "unavailable",
+    "unavailable_reason": "cgroup_sample_unavailable"
+  },
+  "samples": {
+    "sample_interval_ms": 1000,
+    "frames_captured": 0,
+    "last_sample_at": null,
+    "unavailable_reason": "container \"289f60b5fe898749c6eb3609fbba9eead6c9baaf7051015011330700a64ebe66\" is not started",
+    "frames": []
+  },
+  "traffic": {
+    "traffic_observed": true,
+    "p99_seconds": null
+  },
+  "tcp_view": "container_network_namespace",
+  "report_base_path": "reports/r_a9cf913441ac6b5724eb754b120e7476"
+}

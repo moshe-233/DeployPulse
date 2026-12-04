@@ -1,0 +1,74 @@
+# HELP deploypulse_up DeployPulse control plane availability
+# TYPE deploypulse_up gauge
+deploypulse_up 1
+# HELP deploypulse_host_cpu_usage_seconds_total Host CPU usage in seconds
+# TYPE deploypulse_host_cpu_usage_seconds_total counter
+deploypulse_host_cpu_usage_seconds_total 28252.09
+# HELP deploypulse_host_memory_bytes Host memory usage in bytes
+# TYPE deploypulse_host_memory_bytes gauge
+deploypulse_host_memory_bytes 8289480704
+# HELP deploypulse_host_swap_bytes Host swap usage in bytes
+# TYPE deploypulse_host_swap_bytes gauge
+deploypulse_host_swap_bytes 5477945344
+# HELP deploypulse_host_disk_available_bytes Host available disk bytes on storage filesystem
+# TYPE deploypulse_host_disk_available_bytes gauge
+deploypulse_host_disk_available_bytes 286842908672
+# HELP deploypulse_host_fd_count Host allocated file descriptors
+# TYPE deploypulse_host_fd_count gauge
+deploypulse_host_fd_count 17919
+# HELP deploypulse_container_cpu_usage_seconds_total Container CPU usage in seconds
+# TYPE deploypulse_container_cpu_usage_seconds_total counter
+deploypulse_container_cpu_usage_seconds_total{service="demo",deploy_id="d_009d503852cf6246d8a06896748605b8",version="v-conc-2",slot="blue"} 0.061484
+deploypulse_container_cpu_usage_seconds_total{service="demo",deploy_id="d_94f7c46fde6dbe9679887197985e43c1",version="v-crash",slot="green"} 0.054827
+# HELP deploypulse_container_memory_bytes Container memory usage in bytes
+# TYPE deploypulse_container_memory_bytes gauge
+deploypulse_container_memory_bytes{service="demo",deploy_id="d_009d503852cf6246d8a06896748605b8",version="v-conc-2",slot="blue"} 7319552
+deploypulse_container_memory_bytes{service="demo",deploy_id="d_94f7c46fde6dbe9679887197985e43c1",version="v-crash",slot="green"} 5218304
+# HELP deploypulse_container_tcp_established Established TCP sockets in container network namespace
+# TYPE deploypulse_container_tcp_established gauge
+deploypulse_container_tcp_established{service="demo",deploy_id="d_009d503852cf6246d8a06896748605b8",version="v-conc-2",slot="blue"} 0
+deploypulse_container_tcp_established{service="demo",deploy_id="d_94f7c46fde6dbe9679887197985e43c1",version="v-crash",slot="green"} 0
+# HELP deploypulse_collection_available Container metric collection availability (1=available, 0=unavailable)
+# TYPE deploypulse_collection_available gauge
+deploypulse_collection_available{service="demo",deploy_id="d_009d503852cf6246d8a06896748605b8",version="v-conc-2",slot="blue",field="cpu_usage_ns",reason="ok"} 1
+deploypulse_collection_available{service="demo",deploy_id="d_009d503852cf6246d8a06896748605b8",version="v-conc-2",slot="blue",field="memory_bytes",reason="ok"} 1
+deploypulse_collection_available{service="demo",deploy_id="d_009d503852cf6246d8a06896748605b8",version="v-conc-2",slot="blue",field="memory_limit",reason="unavailable"} 0
+deploypulse_collection_available{service="demo",deploy_id="d_009d503852cf6246d8a06896748605b8",version="v-conc-2",slot="blue",field="swap_bytes",reason="unavailable"} 0
+deploypulse_collection_available{service="demo",deploy_id="d_009d503852cf6246d8a06896748605b8",version="v-conc-2",slot="blue",field="fd_count",reason="eacces"} 0
+deploypulse_collection_available{service="demo",deploy_id="d_009d503852cf6246d8a06896748605b8",version="v-conc-2",slot="blue",field="tcp_netns",reason="ok"} 1
+deploypulse_collection_available{service="demo",deploy_id="d_94f7c46fde6dbe9679887197985e43c1",version="v-crash",slot="green",field="cpu_usage_ns",reason="ok"} 1
+deploypulse_collection_available{service="demo",deploy_id="d_94f7c46fde6dbe9679887197985e43c1",version="v-crash",slot="green",field="memory_bytes",reason="ok"} 1
+deploypulse_collection_available{service="demo",deploy_id="d_94f7c46fde6dbe9679887197985e43c1",version="v-crash",slot="green",field="memory_limit",reason="unavailable"} 0
+deploypulse_collection_available{service="demo",deploy_id="d_94f7c46fde6dbe9679887197985e43c1",version="v-crash",slot="green",field="swap_bytes",reason="unavailable"} 0
+deploypulse_collection_available{service="demo",deploy_id="d_94f7c46fde6dbe9679887197985e43c1",version="v-crash",slot="green",field="fd_count",reason="eacces"} 0
+deploypulse_collection_available{service="demo",deploy_id="d_94f7c46fde6dbe9679887197985e43c1",version="v-crash",slot="green",field="tcp_netns",reason="ok"} 1
+# HELP deploypulse_deployments_total Terminal deployments by service, trigger type, and result
+# TYPE deploypulse_deployments_total counter
+deploypulse_deployments_total{service="demo",trigger_type="auto_rollback",result="succeeded"} 2
+deploypulse_deployments_total{service="demo",trigger_type="cli",result="failed"} 6
+deploypulse_deployments_total{service="demo",trigger_type="cli",result="succeeded"} 5
+deploypulse_deployments_total{service="demo",trigger_type="manual_rollback",result="succeeded"} 1
+# HELP deploypulse_rollbacks_total Terminal rollbacks by service, trigger type, and result
+# TYPE deploypulse_rollbacks_total counter
+deploypulse_rollbacks_total{service="demo",trigger_type="auto_rollback",result="succeeded"} 2
+deploypulse_rollbacks_total{service="demo",trigger_type="manual_rollback",result="succeeded"} 1
+# HELP deploypulse_incidents_total Unique persisted incidents by service and trigger source
+# TYPE deploypulse_incidents_total counter
+deploypulse_incidents_total{service="demo",trigger_source="alertmanager"} 2
+deploypulse_incidents_total{service="demo",trigger_source="docker_die"} 1
+deploypulse_incidents_total{service="demo",trigger_source="docker_oom"} 1
+# HELP deploypulse_circuit_open Whether service circuit breaker is open (1=open, 0=closed)
+# TYPE deploypulse_circuit_open gauge
+deploypulse_circuit_open{service="demo"} 0
+# HELP deploypulse_consecutive_failures Consecutive qualifying deployment failures per service
+# TYPE deploypulse_consecutive_failures gauge
+deploypulse_consecutive_failures{service="demo"} 0
+# HELP deploypulse_rejections_total Pre-admission request rejections by service and reason
+# TYPE deploypulse_rejections_total counter
+deploypulse_rejections_total{service="demo",reason="invalid_input"} 1
+deploypulse_rejections_total{service="demo",reason="service_busy"} 9
+deploypulse_rejections_total{service="missing-svc",reason="not_found"} 1
+deploypulse_rejections_total{service="not-a-configured-service",reason="not_found"} 1
+deploypulse_rejections_total{service="unknown",reason="forbidden"} 2
+deploypulse_rejections_total{service="unknown",reason="invalid_input"} 1
+deploypulse_rejections_total{service="unknown",reason="unauthorized"} 1

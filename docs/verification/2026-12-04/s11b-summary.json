@@ -1,0 +1,8 @@
+{
+  "deploy_id": "d_8b6b1a6dc3fdbdc4acad1a564c0e79a5",
+  "expected_sha256": "sha256:376002b9e13ca991812e5011b8066beb5b845094e86b308a76c1f6b26ab46b6f",
+  "tampered_sha256": "sha256:76df673d5a118a12f040a5a939f8392425b52be572fecc3efb7e78250f7a051d",
+  "status": "FAILED",
+  "error_reason": "image_sha256_mismatch",
+  "live_version": "v-s11b-2"
+}

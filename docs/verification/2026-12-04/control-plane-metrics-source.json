@@ -1,0 +1,6 @@
+{
+  "host_origin": "127.0.0.1",
+  "host_origin_http_status": 403,
+  "expected_host_origin_status": 403,
+  "proof": "GET /metrics is restricted to webhooks.allowed_cidrs; a host-origin request without that source address is rejected before any route work runs."
+}

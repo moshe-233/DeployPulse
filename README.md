@@ -6,7 +6,7 @@ v1 采用宿主机原生单实例 `deploypulsed` 配合 Docker Compose 四组件
 
 ## 当前阶段与文档入口
 
-**当前处于 SDLC 阶段三（实现与单测）。** 阶段二架构与契约出口已通过，正式契约已提交到 `main`；阶段三按 `contracts/implementation-order.json` 的写集合和依赖顺序推进。
+**当前处于 SDLC 阶段五（发布与交付）。** 阶段四全量 28/28 实栈验收、横切检查（`C01`～`C08`）、Docker Engine SDK 集成与多阶段镜像校验均已通过并归档至 [2026-12-04 阶段四验收总览](docs/verification/2026-12-04/stage4-acceptance-summary.json)；阶段五聚焦交付文档、一键复现核验与发布准备（远端推送仍须用户单独授权）。
 
 | 内容 | 唯一入口 |
 | :--- | :--- |
