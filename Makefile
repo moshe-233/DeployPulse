@@ -1,5 +1,5 @@
 SHELL := /usr/bin/env bash
-.PHONY: build vet test race thin-client-check hooks-test infra-test validate-contracts docker-integration image-verify compose-up compose-down bench drill clean
+.PHONY: build vet test race thin-client-check hooks-test infra-test validate-contracts docker-integration image-verify compose-up compose-down bench drill drill-matrix clean
 
 GO ?= go
 PYTHON ?= python3
@@ -42,9 +42,9 @@ infra-test:
 	$(PYTHON) scripts/bench_zero_502.py --self-test
 
 validate-contracts:
-	@if [ ! -x "$(VALIDATION_VENV)/bin/python" ]; then \
+	@if ! "$(VALIDATION_VENV)/bin/python" -c "import jsonschema, yaml, openapi_spec_validator" >/dev/null 2>&1; then \
 		if command -v uv >/dev/null 2>&1; then \
-			uv venv "$(VALIDATION_VENV)"; \
+			uv venv --allow-existing "$(VALIDATION_VENV)"; \
 			uv pip install --python "$(VALIDATION_VENV)/bin/python" -r contracts/requirements-validation.txt; \
 		else \
 			$(PYTHON) -m venv "$(VALIDATION_VENV)"; \
@@ -84,6 +84,9 @@ bench:
 
 drill:
 	bash scripts/e2e_drill.sh
+
+drill-matrix:
+	bash scripts/e2e_matrix_drill.sh
 
 clean:
 	rm -rf $(BIN_DIR)

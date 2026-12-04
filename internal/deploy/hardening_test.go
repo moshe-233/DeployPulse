@@ -255,6 +255,10 @@ func (f *fullLifecycleStoreFake) Status(_ context.Context, _ string) (domain.Ser
 	return domain.ServiceStatus{Service: f.service, Lock: f.lock}, nil
 }
 
+func (f *fullLifecycleStoreFake) Incident(_ context.Context, _ string) (domain.Incident, error) {
+	return domain.Incident{}, domain.ErrNotFound
+}
+
 type fullLifecycleDockerFake struct {
 	docker.Engine
 	built     domain.Artifact
@@ -680,4 +684,284 @@ func TestAwaitActiveTrafficSurvivesSlowOldWorkersThenConverges(t *testing.T) {
 	if elapsed := time.Since(start); elapsed > 25*time.Second {
 		t.Fatalf("awaitActiveTraffic took %s, expected bounded convergence", elapsed)
 	}
+}
+
+func TestReconcileOnStartupDeadObservingContainerDoesNotDeadlockAndCommitsFault(t *testing.T) {
+	now := time.Date(2026, 12, 4, 1, 0, 0, 0, time.UTC)
+	switched := now.Add(-2 * time.Minute)
+	deadline := now.Add(-time.Minute) // already expired while daemon was down
+	ctrID := "ctr-dead-observing"
+	dep := domain.Deployment{
+		ID:                  "d_" + strings.Repeat("d", 32),
+		Service:             "demo",
+		Trigger:             domain.CLI,
+		Artifact:            domain.Artifact{Version: "v2", ImageTag: "deploypulse/demo:v2", ImageSHA256: "sha256:" + strings.Repeat("2", 64)},
+		TargetSlot:          domain.Green,
+		State:               domain.Observing,
+		ContainerID:         &ctrID,
+		SwitchedAt:          &switched,
+		ObservationDeadline: &deadline,
+	}
+	st := &reconcileDeadStoreFake{
+		fullLifecycleStoreFake: fullLifecycleStoreFake{
+			deployments: map[string]domain.Deployment{dep.ID: dep},
+			service: domain.Service{
+				Name:    "demo",
+				Circuit: domain.Closed,
+			},
+		},
+		unfinished: []domain.Deployment{dep},
+	}
+	dk := &fullLifecycleDockerFake{
+		inspected: docker.Container{ID: ctrID, Running: false, OOMKilled: false, ExitCode: 137},
+	}
+	coord, err := NewCoordinator(Options{
+		Store:   st,
+		Docker:  dk,
+		Nginx:   &fullLifecycleNginxFake{},
+		Sampler: noopSamplerFake{},
+		Targets: &recordingTargetsFake{},
+		Reports: noopReportsFake{},
+		Now:     func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		done <- coord.ReconcileOnStartup(context.Background(), "i_restarted")
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("ReconcileOnStartup() error = %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("ReconcileOnStartup deadlocked on dead OBSERVING container")
+	}
+	if !st.commitFaultCalled {
+		t.Fatal("expected CommitFault (T10) to run for dead OBSERVING container before expiry completion")
+	}
+}
+
+func TestManualRollbackDetectsTamperedImageDigestDuringBuilding(t *testing.T) {
+	digestV1 := "sha256:" + strings.Repeat("1", 64)
+	digestV2 := "sha256:" + strings.Repeat("2", 64)
+	digestEvil := "sha256:" + strings.Repeat("e", 64)
+	blue := domain.Blue
+	green := domain.Green
+	stableID := "d_" + strings.Repeat("b", 32)
+	prevID := "d_" + strings.Repeat("a", 32)
+
+	st := &fullLifecycleStoreFake{
+		deployments: map[string]domain.Deployment{},
+		service: domain.Service{
+			Name:       "demo",
+			ActiveSlot: &green,
+			Circuit:    domain.Closed,
+			Stable: &domain.Stable{
+				DeployID: stableID,
+				Artifact: domain.Artifact{Version: "v2", ImageTag: "deploypulse/demo:v2", ImageSHA256: digestV2},
+			},
+		},
+		previousStable: domain.Deployment{
+			ID:         prevID,
+			Service:    "demo",
+			Artifact:   domain.Artifact{Version: "v1", ImageTag: "deploypulse/demo:v1", ImageSHA256: digestV1},
+			TargetSlot: blue,
+			State:      domain.Succeeded,
+		},
+	}
+	dk := &fullLifecycleDockerFake{
+		built: domain.Artifact{ImageTag: "deploypulse/demo:v1", ImageSHA256: digestEvil},
+	}
+	coord, err := NewCoordinator(Options{
+		Store:   st,
+		Docker:  dk,
+		Nginx:   &fullLifecycleNginxFake{},
+		Sampler: noopSamplerFake{},
+		Targets: &recordingTargetsFake{},
+		Reports: noopReportsFake{},
+		Config: config.Config{
+			Services: []config.Service{{Name: "demo", FaultModes: []string{"none"}}},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := coord.(*coordinator)
+	admitted, err := c.ManualRollback(context.Background(), "demo")
+	if err != nil {
+		t.Fatalf("ManualRollback() should admit so BUILDING verifies digest and records T4, got error = %v", err)
+	}
+	c.Wait()
+	if len(st.failed) != 1 || st.failed[0].Transition.From != domain.Building || st.failed[0].Reason != "image_sha256_mismatch" {
+		t.Fatalf("failed = %+v, want single T4 BUILDING->FAILED(image_sha256_mismatch) for %s", st.failed, admitted.ID)
+	}
+}
+
+func TestHandleEventMissingLocalStableImagePassesUnverifiedToCommitFault(t *testing.T) {
+	now := time.Date(2026, 12, 4, 1, 0, 0, 0, time.UTC)
+	switched := now.Add(-10 * time.Second)
+	deadline := now.Add(50 * time.Second)
+	ctrID := "ctr-obs"
+	dep := domain.Deployment{
+		ID:                  "d_" + strings.Repeat("c", 32),
+		Service:             "demo",
+		Trigger:             domain.CLI,
+		Artifact:            domain.Artifact{Version: "v2", ImageTag: "deploypulse/demo:v2", ImageSHA256: "sha256:" + strings.Repeat("2", 64)},
+		TargetSlot:          domain.Green,
+		State:               domain.Observing,
+		ContainerID:         &ctrID,
+		SwitchedAt:          &switched,
+		ObservationDeadline: &deadline,
+	}
+	st := &reconcileDeadStoreFake{
+		fullLifecycleStoreFake: fullLifecycleStoreFake{
+			deployments: map[string]domain.Deployment{dep.ID: dep},
+			service: domain.Service{
+				Name:    "demo",
+				Circuit: domain.Closed,
+				Stable: &domain.Stable{
+					DeployID: "d_" + strings.Repeat("1", 32),
+					Artifact: domain.Artifact{Version: "v1", ImageTag: "deploypulse/demo:v1", ImageSHA256: "sha256:" + strings.Repeat("1", 64)},
+				},
+			},
+		},
+	}
+	dk := &missingImageDockerFake{
+		fullLifecycleDockerFake: fullLifecycleDockerFake{
+			inspected: docker.Container{ID: ctrID, Running: true},
+		},
+		inspectImageErr: errors.New("No such image"),
+	}
+	coord, err := NewCoordinator(Options{
+		Store:   st,
+		Docker:  dk,
+		Nginx:   &fullLifecycleNginxFake{},
+		Sampler: noopSamplerFake{},
+		Targets: &recordingTargetsFake{},
+		Reports: noopReportsFake{},
+		Now:     func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = coord.HandleEvent(context.Background(), domain.Event{
+		Identity:    domain.Identity{Service: "demo", DeployID: dep.ID, Version: "v2", Slot: domain.Green},
+		Source:      domain.Alertmanager,
+		StartsAt:    now.Add(-time.Second),
+		ReceivedAt:  now,
+		ProviderKey: "fp1",
+		Firing:      true,
+	})
+	if err != nil {
+		t.Fatalf("HandleEvent() error = %v", err)
+	}
+	if !st.commitFaultCalled || st.lastCommit.StableImageVerified || st.lastCommit.Rollback != nil || st.lastCommit.Incident.Summary != "stable_image_unavailable" {
+		t.Fatalf("commit = %+v, want StableImageVerified=false Rollback=nil Summary=stable_image_unavailable", st.lastCommit)
+	}
+}
+
+type reconcileDeadStoreFake struct {
+	fullLifecycleStoreFake
+	unfinished        []domain.Deployment
+	commitFaultCalled bool
+	lastCommit        store.FaultCommit
+}
+
+func (f *reconcileDeadStoreFake) Unfinished(context.Context) ([]domain.Deployment, error) {
+	return f.unfinished, nil
+}
+
+func (f *reconcileDeadStoreFake) CommitFault(_ context.Context, commit store.FaultCommit) (store.FaultResult, error) {
+	f.commitFaultCalled = true
+	f.lastCommit = commit
+	return store.FaultResult{Disposition: domain.Accepted, Opened: true}, nil
+}
+
+type missingImageDockerFake struct {
+	fullLifecycleDockerFake
+	inspectImageErr error
+}
+
+func (f *missingImageDockerFake) InspectImage(context.Context, string) (domain.Artifact, error) {
+	return domain.Artifact{}, f.inspectImageErr
+}
+
+func TestHandleEventDeduplicatesReplayedTerminalIncidentWithoutError(t *testing.T) {
+	now := time.Date(2026, 12, 4, 2, 0, 0, 0, time.UTC)
+	sw := now.Add(-time.Minute)
+	ctrID := "ctr-ok"
+	dep := domain.Deployment{
+		ID:          "d_" + strings.Repeat("e", 32),
+		Service:     "demo",
+		Trigger:     domain.CLI,
+		Artifact:    domain.Artifact{Version: "v1"},
+		TargetSlot:  domain.Blue,
+		State:       domain.Succeeded,
+		ContainerID: &ctrID,
+		SwitchedAt:  &sw,
+	}
+	ev := domain.Event{
+		Identity:    domain.Identity{Service: "demo", DeployID: dep.ID, Version: "v1", Slot: domain.Blue},
+		Source:      domain.Alertmanager,
+		StartsAt:    sw.Add(10 * time.Second),
+		ReceivedAt:  now,
+		ProviderKey: "fp-replay",
+		Firing:      true,
+	}
+	dedupKey := rollback.PostObservationKey(rollback.Input{Deployment: dep, Event: ev})
+	st := &dedupIncidentStoreFake{
+		fullLifecycleStoreFake: fullLifecycleStoreFake{
+			deployments: map[string]domain.Deployment{dep.ID: dep},
+			service:     domain.Service{Name: "demo", Circuit: domain.Closed},
+		},
+		incidents: map[string]domain.Incident{},
+	}
+	// Pre-populate the deterministic incident ID as already persisted.
+	coord, err := NewCoordinator(Options{
+		Store:   st,
+		Docker:  &fullLifecycleDockerFake{inspected: docker.Container{ID: ctrID, Running: true}},
+		Nginx:   &fullLifecycleNginxFake{},
+		Sampler: noopSamplerFake{},
+		Targets: &recordingTargetsFake{},
+		Reports: failingReportsFake{}, // Persist MUST NOT be called again for an existing incident ID.
+		Now:     func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	existing := coord.(*coordinator).incidentFor(ev, dedupKey, "terminal_state")
+	st.incidents[existing.ID] = existing
+
+	res, err := coord.HandleEvent(context.Background(), ev)
+	if err != nil {
+		t.Fatalf("HandleEvent(replay) error = %v, want nil", err)
+	}
+	if res.Disposition != domain.Duplicate || res.IncidentID != existing.ID {
+		t.Fatalf("result = %+v, want Duplicate(%s)", res, existing.ID)
+	}
+}
+
+type dedupIncidentStoreFake struct {
+	fullLifecycleStoreFake
+	incidents map[string]domain.Incident
+}
+
+func (f *dedupIncidentStoreFake) Incident(_ context.Context, id string) (domain.Incident, error) {
+	inc, ok := f.incidents[id]
+	if !ok {
+		return domain.Incident{}, domain.ErrNotFound
+	}
+	return inc, nil
+}
+
+type failingReportsFake struct{}
+
+func (failingReportsFake) Persist(context.Context, observability.Evidence) (domain.Incident, error) {
+	return domain.Incident{}, errors.New("canonical report already exists with different bytes")
+}
+func (failingReportsFake) Recover(context.Context, string) (domain.Incident, error) {
+	return domain.Incident{}, nil
 }

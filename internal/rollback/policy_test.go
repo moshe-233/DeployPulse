@@ -189,3 +189,16 @@ func TestPolicyUsesUnobservedPrefixForS6ActiveFailedDeployment(t *testing.T) {
 		t.Fatalf("decision = %+v, want Accepted with :unobserved: dedup key", got)
 	}
 }
+
+func TestPolicyIgnoresEventsForAlreadyFailedNonS6Deployment(t *testing.T) {
+	in := baseInput()
+	in.Deployment.State = domain.Failed
+	in.Deployment.ErrorReason = "observation_fault"
+	got, err := NewPolicy().Evaluate(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Disposition != domain.Ignored || got.CreateRollback || got.CountFailure {
+		t.Fatalf("decision = %+v, want Ignored for already-failed deployment (no duplicate post-incident amplification)", got)
+	}
+}

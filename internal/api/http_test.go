@@ -350,12 +350,13 @@ func (f reportIncidentFake) LatestIncident(context.Context, string) (domain.Inci
 }
 
 type apiFake struct {
-	mu          sync.Mutex
-	submitCalls int
-	lastIntent  domain.Intent
-	deployment  domain.Deployment
-	statusErr   error
-	submitErr   error
+	mu             sync.Mutex
+	submitCalls    int
+	lastIntent     domain.Intent
+	deployment     domain.Deployment
+	statusErr      error
+	submitErr      error
+	handleEventFn  func(domain.Event) (domain.EventResult, error)
 }
 
 func (f *apiFake) Submit(_ context.Context, intent domain.Intent) (domain.Deployment, domain.Disposition, error) {
@@ -380,7 +381,10 @@ func (f *apiFake) Unlock(context.Context, string) (domain.Service, error) {
 	return domain.Service{Name: "demo", Circuit: domain.Closed, UpdatedAt: time.Now().UTC()}, nil
 }
 
-func (f *apiFake) HandleEvent(context.Context, domain.Event) (domain.EventResult, error) {
+func (f *apiFake) HandleEvent(_ context.Context, event domain.Event) (domain.EventResult, error) {
+	if f.handleEventFn != nil {
+		return f.handleEventFn(event)
+	}
 	return domain.EventResult{Disposition: domain.Ignored, Reason: "ignored"}, nil
 }
 
@@ -471,5 +475,35 @@ func TestDynamicMetricsFuncAndRejectionHook(t *testing.T) {
 	server.WebhookHandler().ServeHTTP(metricsRes, metricsReq)
 	if metricsRes.Code != http.StatusOK || !strings.Contains(metricsRes.Body.String(), `deploypulse_circuit_open{service="demo"} 1`) {
 		t.Fatalf("metrics = %d %q", metricsRes.Code, metricsRes.Body.String())
+	}
+}
+
+func TestAlertmanagerSummarizesUnknownOrMismatchedIdentityAsIgnored200(t *testing.T) {
+	fake := &apiFake{
+		handleEventFn: func(event domain.Event) (domain.EventResult, error) {
+			if event.Identity.DeployID == "d_00000000000000000000000000000000" {
+				return domain.EventResult{}, domain.ErrNotFound
+			}
+			return domain.EventResult{}, domain.ErrInvalidInput
+		},
+	}
+	server := newTestServer(t, fake, HTTPOptions{AllowedCIDRs: []string{"172.30.0.0/24"}})
+	body := `{"alerts":[
+		{"status":"firing","labels":{"service":"demo","deploy_id":"d_00000000000000000000000000000000","version":"v1","slot":"blue"},"startsAt":"2026-12-04T00:00:00Z","fingerprint":"0123456789abcdef"},
+		{"status":"firing","labels":{"service":"demo","deploy_id":"d_11111111111111111111111111111111","version":"v-wrong","slot":"green"},"startsAt":"2026-12-04T00:00:00Z","fingerprint":"fedcba9876543210"}
+	]}`
+	req := httptest.NewRequest(http.MethodPost, "/webhook/alertmanager", strings.NewReader(body))
+	req.RemoteAddr = "172.30.0.2:9000"
+	res := httptest.NewRecorder()
+	server.WebhookHandler().ServeHTTP(res, req)
+	if res.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body = %s", res.Code, res.Body.String())
+	}
+	var parsed wire.AlertResponse
+	if err := json.Unmarshal(res.Body.Bytes(), &parsed); err != nil {
+		t.Fatal(err)
+	}
+	if len(parsed.Results) != 2 || parsed.Results[0].Outcome != "ignored" || parsed.Results[1].Outcome != "ignored" {
+		t.Fatalf("results = %+v, want 2 ignored results", parsed.Results)
 	}
 }

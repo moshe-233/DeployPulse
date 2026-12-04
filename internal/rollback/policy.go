@@ -26,6 +26,9 @@ func (policy) Evaluate(in Input) (Decision, error) {
 		return Decision{}, fmt.Errorf("%w: invalid event source", domain.ErrInvalidInput)
 	}
 	if in.Deployment.State == domain.Succeeded || in.Deployment.State == domain.Failed {
+		if in.Deployment.State == domain.Failed && in.Deployment.ErrorReason != "drain_timeout_in_flight" {
+			return Decision{Disposition: domain.Ignored, DedupKey: observationKey(in), Reason: "already_failed"}, nil
+		}
 		key := PostObservationKey(in)
 		if in.Deployment.State == domain.Failed && in.Deployment.ErrorReason == "drain_timeout_in_flight" {
 			key = UnobservedActiveKey(in)
