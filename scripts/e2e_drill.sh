@@ -268,6 +268,43 @@ log "=== 3. S1: Baseline v1 + Zero-502 Benchmark across v1 -> v2 -> v3 ==="
 D1="$("$ROOT_DIR/bin/deploypulse" --endpoint "$MGMT_URL" --json deploy "$SERVICE" --version v1 | python3 -c "import json,sys; print(json.load(sys.stdin)['deployment']['id'])")"
 [[ "$(wait_deploy_terminal "$D1" 150)" == "SUCCEEDED" ]]
 
+snapshot_s1_state() {
+  local label="$1"
+  local outdir="$EVIDENCE_DIR/s1-bench"
+  mkdir -p "$outdir"
+  docker exec deploypulse-nginx sh -c 'master=$(cat /tmp/nginx.pid); for pid in $(cat /proc/$master/task/$master/children); do test -r /proc/$pid/stat && awk "{print \$1 \":\" \$22}" /proc/$pid/stat; done' > "$outdir/${label}-nginx-workers.txt" 2>/dev/null || true
+  cp -f "$GENERATED_DIR/nginx/nginx.conf" "$outdir/${label}-nginx.conf" 2>/dev/null || true
+  cp -f "$GENERATED_DIR/nginx/nginx.conf.manifest-$SERVICE.json" "$outdir/${label}-manifest.json" 2>/dev/null || true
+  cp -f "$GENERATED_DIR/targets/targets.json" "$outdir/${label}-targets.json" 2>/dev/null || true
+  curl -sS -i --noproxy '*' -H "Host: $SERVICE" --max-time 5 "$TRAFFIC_PROBE_URL" > "$outdir/${label}-traffic-probe.txt" 2>/dev/null || true
+  python3 -c '
+import json, sqlite3, sys
+conn = sqlite3.connect(sys.argv[1])
+conn.row_factory = sqlite3.Row
+out = {
+    "services": [dict(r) for r in conn.execute("SELECT * FROM services").fetchall()],
+    "deployments": [dict(r) for r in conn.execute("SELECT id,service_name,trigger_type,version,target_slot,status,error_reason,rollback_of,switched_at,observation_deadline FROM deployments ORDER BY created_at ASC").fetchall()],
+    "locks": [dict(r) for r in conn.execute("SELECT * FROM service_locks").fetchall()],
+}
+print(json.dumps(out, indent=2))
+' "$DATA_DIR/deploypulse.sqlite" > "$outdir/${label}-db.json"
+}
+
+snapshot_s1_state "before"
+S1_WATCH_STOP="$EVIDENCE_DIR/s1-bench/.stop-watch"
+rm -f "$S1_WATCH_STOP"
+(
+  while [[ ! -f "$S1_WATCH_STOP" ]]; do
+    ts="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    workers="$(docker exec deploypulse-nginx sh -c 'master=$(cat /tmp/nginx.pid); for pid in $(cat /proc/$master/task/$master/children); do test -r /proc/$pid/stat && awk "{print \$1 \":\" \$22}" /proc/$pid/stat; done' 2>/dev/null | tr '\n' ' ' | sed 's/[[:space:]]*$//')"
+    conf_sha="$(sha256sum "$GENERATED_DIR/nginx/nginx.conf" 2>/dev/null | awk '{print $1}')"
+    probe="$(curl -sS --noproxy '*' -H "Host: $SERVICE" --max-time 3 "$TRAFFIC_PROBE_URL" 2>/dev/null || echo '{}')"
+    python3 -c 'import json,sys; print(json.dumps({"ts":sys.argv[1],"workers":sys.argv[2].split(),"nginx_conf_sha256":sys.argv[3],"probe":sys.argv[4]}))' "$ts" "$workers" "$conf_sha" "$probe" >> "$EVIDENCE_DIR/s1-bench/worker-generations-timeline.jsonl"
+    sleep 4
+  done
+) &
+S1_WATCH_PID=$!
+
 BENCH_START=$(( ($(date +%s) / 5) * 5 ))
 python3 "$ROOT_DIR/scripts/bench_zero_502.py" \
   --url "$TRAFFIC_URL" \
@@ -286,6 +323,19 @@ python3 "$ROOT_DIR/scripts/bench_zero_502.py" \
   --switch-interval 5 \
   --evidence-dir "$EVIDENCE_DIR/s1-bench"
 BENCH_END=$(( ($(date +%s) / 5) * 5 ))
+touch "$S1_WATCH_STOP"
+wait "$S1_WATCH_PID" 2>/dev/null || true
+rm -f "$S1_WATCH_STOP"
+snapshot_s1_state "after"
+python3 -c '
+import json, sys
+lines = [json.loads(l) for l in open(sys.argv[1]) if l.strip()]
+shas = {l["nginx_conf_sha256"] for l in lines if l["nginx_conf_sha256"]}
+gens = {tuple(sorted(l["workers"])) for l in lines if l["workers"]}
+assert len(lines) >= 5, f"too few timeline samples: {len(lines)}"
+assert len(shas) >= 2, f"expected >=2 nginx config revisions during S1, got {shas}"
+assert len(gens) >= 2, f"expected >=2 nginx worker generations during S1, got {gens}"
+' "$EVIDENCE_DIR/s1-bench/worker-generations-timeline.jsonl"
 
 log "=== 4. Grafana Real Runtime Verification ==="
 if (( BENCH_END <= BENCH_START )); then
@@ -301,12 +351,22 @@ python3 "$ROOT_DIR/deploy/grafana/verify-runtime.py" \
   --evidence-dir "$EVIDENCE_DIR/grafana"
 
 log "=== 5. S2: Probe Fail Interception (3 consecutive attempts, zero failures counted) ==="
+docker ps --filter "label=deploypulse.service=$SERVICE" --format '{{.ID}} {{.Status}}' > "$EVIDENCE_DIR/s2-containers-before.txt"
+cp -f "$GENERATED_DIR/targets/targets.json" "$EVIDENCE_DIR/s2-targets-before.json"
 for i in 1 2 3; do
   DP="$("$ROOT_DIR/bin/deploypulse" --endpoint "$MGMT_URL" --json deploy "$SERVICE" --version "v-probe-$i" --fault-mode probe_fail | python3 -c "import json,sys; print(json.load(sys.stdin)['deployment']['id'])")"
   [[ "$(wait_deploy_terminal "$DP" 60)" == "FAILED" ]]
 done
+docker ps --filter "label=deploypulse.service=$SERVICE" --format '{{.ID}} {{.Status}}' > "$EVIDENCE_DIR/s2-containers-after.txt"
+cp -f "$GENERATED_DIR/targets/targets.json" "$EVIDENCE_DIR/s2-targets-after.json"
 "$ROOT_DIR/bin/deploypulse" --endpoint "$MGMT_URL" --json status "$SERVICE" > "$EVIDENCE_DIR/s2-status.json"
 python3 -c "import json,sys; d=json.load(open(sys.argv[1]))['service']; assert d['consecutive_failures']==0 and d['circuit_state']=='CLOSED', d" "$EVIDENCE_DIR/s2-status.json"
+python3 -c '
+import json, sys
+b = json.load(open(sys.argv[1]))
+a = json.load(open(sys.argv[2]))
+assert b == a, f"S2 altered file_sd targets: before={b} after={a}"
+' "$EVIDENCE_DIR/s2-targets-before.json" "$EVIDENCE_DIR/s2-targets-after.json"
 
 wait_deploy_state() {
   local deploy_id="$1"
@@ -370,17 +430,44 @@ wait_service_unlocked 120
 python3 -c "import json,sys; r=json.load(open(sys.argv[1])); assert r['trigger_source']=='docker_oom' and r['inspect']['value']['oom_killed'] is True and r['inspect']['value']['exit_code']==137, r" "$EVIDENCE_DIR/s5a-oom-report.json"
 python3 -c "import json,sys; s=json.load(open(sys.argv[1]))['service']; assert s['circuit_state']=='OPEN' and s['consecutive_failures']>=3, s" "$EVIDENCE_DIR/s9b-open-status.json"
 
-# Verify HTTP 423 rejection while OPEN.
+# Verify HTTP 423 rejection while OPEN with zero deployments row delta.
+ROWS_BEFORE_423="$(python3 -c 'import sqlite3,sys; print(sqlite3.connect(sys.argv[1]).execute("SELECT COUNT(*) FROM deployments").fetchone()[0])' "$DATA_DIR/deploypulse.sqlite")"
 OPEN_CODE="$(curl -s -o "$EVIDENCE_DIR/s9b-423.json" -w '%{http_code}' --noproxy '*' -X POST "$MGMT_URL/v1/services/$SERVICE/deployments" -H 'Content-Type: application/json' -d '{"version":"v-blocked"}')"
 [[ "$OPEN_CODE" == "423" ]]
+ROWS_AFTER_423="$(python3 -c 'import sqlite3,sys; print(sqlite3.connect(sys.argv[1]).execute("SELECT COUNT(*) FROM deployments").fetchone()[0])' "$DATA_DIR/deploypulse.sqlite")"
+[[ "$ROWS_BEFORE_423" == "$ROWS_AFTER_423" ]]
 
-# Unlock circuit.
-"$ROOT_DIR/bin/deploypulse" --endpoint "$MGMT_URL" --json unlock "$SERVICE" > "$EVIDENCE_DIR/s9e-unlock.json"
-python3 -c "import json,sys; s=json.load(open(sys.argv[1])); assert s['circuit_state']=='CLOSED' and s['consecutive_failures']==0, s" "$EVIDENCE_DIR/s9e-unlock.json"
-
-log "=== 9. S9d: Manual Rollback to Previous Stable ==="
+log "=== 9. S9b/S9d/S9e: Manual Rollback Under OPEN -> No Timed Half-Open -> Idempotent Unlock ==="
+PRE_RB_STABLE="$(python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['service']['stable']['deploy_id'])" "$EVIDENCE_DIR/s9b-open-status.json")"
 DRB="$("$ROOT_DIR/bin/deploypulse" --endpoint "$MGMT_URL" --json rollback "$SERVICE" | python3 -c "import json,sys; print(json.load(sys.stdin)['deployment']['id'])")"
 [[ "$(wait_deploy_terminal "$DRB" 150)" == "SUCCEEDED" ]]
+"$ROOT_DIR/bin/deploypulse" --endpoint "$MGMT_URL" --json status "$SERVICE" > "$EVIDENCE_DIR/s9d-after-rollback-status.json"
+python3 -c '
+import json, sqlite3, sys
+st = json.load(open(sys.argv[1]))["service"]
+drb, prev = sys.argv[2], sys.argv[3]
+assert st["circuit_state"] == "OPEN", f"S9b/C08: manual rollback must preserve OPEN, got {st}"
+stable_info = st.get("stable")
+assert stable_info and stable_info["deploy_id"] == drb, f"S9d: stable={stable_info} want {drb}"
+prev_state = sqlite3.connect(sys.argv[4]).execute("SELECT status FROM deployments WHERE id = ?", (prev,)).fetchone()[0]
+assert prev_state == "SUCCEEDED", f"S9d: original deployment must remain SUCCEEDED, got {prev_state}"
+' "$EVIDENCE_DIR/s9d-after-rollback-status.json" "$DRB" "$PRE_RB_STABLE" "$DATA_DIR/deploypulse.sqlite"
+
+# S9e: By now > cooldown (30s) has elapsed since circuit_opened_at; verify NO timed half-open!
+STILL_OPEN_CODE="$(curl -s -o "$EVIDENCE_DIR/s9e-still-open-423.json" -w '%{http_code}' --noproxy '*' -X POST "$MGMT_URL/v1/services/$SERVICE/deployments" -H 'Content-Type: application/json' -d '{"version":"v-still-open"}')"
+[[ "$STILL_OPEN_CODE" == "423" ]]
+
+# Unlock circuit -> CLOSED, failures=0, circuit_opened_at=null, stable unchanged.
+"$ROOT_DIR/bin/deploypulse" --endpoint "$MGMT_URL" --json unlock "$SERVICE" > "$EVIDENCE_DIR/s9e-unlock.json"
+python3 -c '
+import json, sys
+s = json.load(open(sys.argv[1]))
+assert s["circuit_state"] == "CLOSED" and s["consecutive_failures"] == 0 and s.get("circuit_opened_at") is None and s["stable"]["deploy_id"] == sys.argv[2], s
+' "$EVIDENCE_DIR/s9e-unlock.json" "$DRB"
+
+# Idempotent second unlock when already CLOSED.
+"$ROOT_DIR/bin/deploypulse" --endpoint "$MGMT_URL" --json unlock "$SERVICE" > "$EVIDENCE_DIR/s9e-unlock-idempotent.json"
+python3 -c "import json,sys; s=json.load(open(sys.argv[1])); assert s['circuit_state']=='CLOSED' and s['consecutive_failures']==0, s" "$EVIDENCE_DIR/s9e-unlock-idempotent.json"
 
 log "=== 10. S10d: Control Plane kill -9 Crash Recovery during OBSERVING ==="
 DCRASH="$("$ROOT_DIR/bin/deploypulse" --endpoint "$MGMT_URL" --json deploy "$SERVICE" --version v-crash | python3 -c "import json,sys; print(json.load(sys.stdin)['deployment']['id'])")"
@@ -397,8 +484,20 @@ DAEMON_PID=""
 start_daemon
 [[ "$(wait_deploy_terminal "$DCRASH" 150)" == "SUCCEEDED" ]]
 
-log "=== 11. S11a: Concurrent 10x Admission Lock Conflict (9x 409) ==="
+log "=== 11. S11a: Concurrent 10x Admission Lock Conflict (9x 409) + Boundary Rejections ==="
 mkdir -p "$EVIDENCE_DIR/s11a"
+ROWS_BEFORE_BOUNDARY="$(python3 -c 'import sqlite3,sys; print(sqlite3.connect(sys.argv[1]).execute("SELECT COUNT(*) FROM deployments").fetchone()[0])' "$DATA_DIR/deploypulse.sqlite")"
+CODE_400_JSON="$(curl -s -o "$EVIDENCE_DIR/s11a/bad-json.json" -w '%{http_code}' --noproxy '*' -X POST "$MGMT_URL/v1/services/$SERVICE/deployments" -H 'Content-Type: application/json' -d '{"version":"v1","unknown_field":true}')"
+CODE_400_PATH="$(curl -s -o "$EVIDENCE_DIR/s11a/bad-service.json" -w '%{http_code}' --noproxy '*' -X POST "$MGMT_URL/v1/services/BAD_SVC/deployments" -H 'Content-Type: application/json' -d '{"version":"v1"}')"
+CODE_404_SVC="$(curl -s -o "$EVIDENCE_DIR/s11a/unknown-service.json" -w '%{http_code}' --noproxy '*' -X POST "$MGMT_URL/v1/services/missing-svc/deployments" -H 'Content-Type: application/json' -d '{"version":"v1"}')"
+CODE_401_GIT="$(curl -s -o "$EVIDENCE_DIR/s11a/git-401.json" -w '%{http_code}' --noproxy '*' -X POST "$WEBHOOK_URL/webhook/git" -H 'Content-Type: application/json' -H 'X-GitHub-Event: push' -d '{}')"
+CODE_403_GIT="$(curl -s -o "$EVIDENCE_DIR/s11a/git-403.json" -w '%{http_code}' --noproxy '*' -X POST "$WEBHOOK_URL/webhook/git" -H 'Content-Type: application/json' -H 'X-GitHub-Event: push' -H 'X-Hub-Signature-256: sha256=deadbeef' -d '{}')"
+ROWS_AFTER_BOUNDARY="$(python3 -c 'import sqlite3,sys; print(sqlite3.connect(sys.argv[1]).execute("SELECT COUNT(*) FROM deployments").fetchone()[0])' "$DATA_DIR/deploypulse.sqlite")"
+[[ "$CODE_400_JSON" == "400" && "$CODE_400_PATH" == "400" && "$CODE_404_SVC" == "404" && "$CODE_401_GIT" == "401" && "$CODE_403_GIT" == "403" ]]
+[[ "$ROWS_BEFORE_BOUNDARY" == "$ROWS_AFTER_BOUNDARY" ]]
+cat > "$EVIDENCE_DIR/s11a/boundary-checks.json" <<EOF
+{"bad_json": $CODE_400_JSON, "bad_service": $CODE_400_PATH, "unknown_service": $CODE_404_SVC, "git_missing_sig": $CODE_401_GIT, "git_bad_sig": $CODE_403_GIT, "db_rows_delta": 0}
+EOF
 conc_pids=()
 for i in $(seq 1 10); do
   curl -s -o "$EVIDENCE_DIR/s11a/resp-$i.json" -w '%{http_code}\n' --noproxy '*' \
@@ -411,7 +510,7 @@ wait "${conc_pids[@]}"
 python3 -c "import glob; codes=[open(p).read().strip() for p in sorted(glob.glob('$EVIDENCE_DIR/s11a/code-*.txt'))]; assert codes.count('202')==1 and codes.count('409')==9, codes"
 wait_service_unlocked 150
 
-log "=== 12. Snapshot Control-Plane /metrics & Final Summary ==="
+log "=== 12. Snapshot Control-Plane /metrics, Cross-Cutting Evidence & Final Summary ==="
 open_metrics_pid=""
 if [[ -f "$EVIDENCE_DIR/runtime/data/deploypulse.pid" ]]; then
   open_metrics_pid="$(cat "$EVIDENCE_DIR/runtime/data/deploypulse.pid")"
@@ -436,6 +535,11 @@ else
   echo "daemon not running at snapshot time" > "$EVIDENCE_DIR/control-plane-metrics.prom"
 fi
 grep -q 'deploypulse_' "$EVIDENCE_DIR/control-plane-metrics.prom"
+python3 "$ROOT_DIR/scripts/collect_crosscutting_evidence.py" \
+  --root-dir "$ROOT_DIR" \
+  --sqlite-path "$DATA_DIR/deploypulse.sqlite" \
+  --metrics-path "$EVIDENCE_DIR/control-plane-metrics.prom" \
+  --output "$EVIDENCE_DIR/crosscutting-summary.json"
 "$ROOT_DIR/bin/deploypulse" --endpoint "$MGMT_URL" --json history "$SERVICE" --limit 50 > "$EVIDENCE_DIR/final-history.json" || true
 cat > "$EVIDENCE_DIR/drill-summary.json" <<EOF
 {
